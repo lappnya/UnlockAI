@@ -1,0 +1,35 @@
+# Build outputs & compiled artifacts
+build/
+*.apk
+*.idsig
+*.class
+*.dex
+*.jar
+*.ap_
+
+# Secrets & local IDE/Gradle files
+github.properties
+local.properties
+.gradle/
+.idea/
+*.iml
+gradle/xposed-stub/build/
+captures/
+
+# Local signing keys & internal docs
+debug.keystore
+keystore.properties
+*.jks
+*.keystore
+HANDOFF.md
+*_Hook_Report.md
+releases/
+
+# Logs & temporary files
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db

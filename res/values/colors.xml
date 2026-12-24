@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="notisum_accent_blue">#387AFF</color>
+    <color name="notisum_user_bubble_bg">#387AFF</color>
+    <color name="notisum_user_bubble_text">#FFFFFF</color>
+    <color name="notisum_card_stroke">#12000000</color>
+    <color name="notisum_composer_stroke">#1A000000</color>
+    <color name="notisum_divider">#14000000</color>
+    <color name="notisum_segment_bg">#EBEBF0</color>
+    <color name="notisum_prompt_box_bg">#F3F4F8</color>
+    <color name="notisum_badge_bg">#12387AFF</color>
+    <color name="notisum_sub_text">@color/oui_des_appinfolayout_sub_text_color</color>
+    <color name="notisum_primary_text">@color/oui_des_primary_text_color</color>
+    <color name="notisum_warn_amber">#C87000</color>
+    <color name="notisum_error_red">#D93025</color>
+</resources>

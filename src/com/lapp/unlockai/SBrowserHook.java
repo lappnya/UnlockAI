@@ -1,0 +1,277 @@
+package com.lapp.unlockai;
+
+import android.app.Application;
+import android.content.Context;
+import android.database.ContentObserver;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Samsung Internet (com.sec.android.app.sbrowser) Ask AI hooks.
+ * Syncs main switch and country-exclusion bypass state from UnlockAI's
+ * isolated ContentProvider endpoint (content://com.lapp.unlockai.config/askai).
+ */
+public final class SBrowserHook {
+    private static final String TARGET_PACKAGE = "com.sec.android.app.sbrowser";
+    private static final Uri CONFIG_URI = Uri.parse("content://com.lapp.unlockai.config/askai");
+    private static final String CONFIG_METHOD_GET = "get_askai_config";
+    private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_BYPASS_COUNTRY = "askai_bypass_country";
+
+    private static final int UNLOCK_AI_VERSION = 1;
+    private static final long CONFIG_TTL_MS = 300_000L;
+    private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
+
+    private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Object REFRESH_LOCK = new Object();
+    private static final AtomicBoolean LOGGED_VERSION_BYPASS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_COUNTRY_BYPASS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
+
+    private static volatile Context sAppContext;
+    private static volatile boolean sAskAiEnabled = false;
+    private static volatile boolean sBypassCountry = true;
+    private static volatile boolean sConfigLoaded = false;
+    private static volatile boolean sObserverRegistered = false;
+    private static volatile long sLastRefreshElapsedMs = 0L;
+    private static volatile long sLastAttemptElapsedMs = 0L;
+
+    private SBrowserHook() {
+    }
+
+    public static void init(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam == null || lpparam.classLoader == null) {
+            return;
+        }
+        // Skip Chromium/Terrace sandboxed renderer and helper subprocesses.
+        if (!TARGET_PACKAGE.equals(lpparam.processName)) {
+            return;
+        }
+
+        hookApplicationLifecycle();
+        hookWebAgentAiVersion(lpparam.classLoader);
+        hookCountryExclusion(lpparam.classLoader);
+    }
+
+    private static void hookApplicationLifecycle() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    Application.class,
+                    "onCreate",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Object target = param.thisObject;
+                            if (target instanceof Application) {
+                                ensureInitialized((Application) target);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hook Application.onCreate failed", t);
+        }
+    }
+
+    private static void hookWebAgentAiVersion(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.sec.android.app.sbrowser.common.artificial_intelligence.WebAgentFeatureUtils",
+                    cl,
+                    "getWebAgentAiVersion",
+                    Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Context argCtx =
+                                    (param.args != null && param.args.length > 0 && param.args[0] instanceof Context)
+                                            ? (Context) param.args[0]
+                                            : null;
+                            if (!shouldUnlockAskAi(argCtx)) {
+                                return;
+                            }
+                            Object result = param.getResult();
+                            if (result instanceof Integer) {
+                                int orig = (Integer) result;
+                                if (orig > UNLOCK_AI_VERSION || orig <= 0) {
+                                    param.setResult(UNLOCK_AI_VERSION);
+                                    if (LOGGED_VERSION_BYPASS.compareAndSet(false, true)) {
+                                        HookEntry.logI(
+                                                "SBrowserHook: getWebAgentAiVersion overridden ("
+                                                        + orig
+                                                        + " -> "
+                                                        + UNLOCK_AI_VERSION
+                                                        + ")");
+                                    }
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hookWebAgentAiVersion failed", t);
+        }
+    }
+
+    private static void hookCountryExclusion(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    "com.sec.android.app.sbrowser.common.device.CountryUtil",
+                    cl,
+                    "shouldExcludeAIEngine",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!shouldBypassCountryExclusion()) {
+                                return;
+                            }
+                            Object result = param.getResult();
+                            if (Boolean.TRUE.equals(result)) {
+                                param.setResult(Boolean.FALSE);
+                                if (LOGGED_COUNTRY_BYPASS.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "SBrowserHook: shouldExcludeAIEngine overridden (true -> false)");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hookCountryExclusion failed", t);
+        }
+    }
+
+    private static void ensureInitialized(Context ctx) {
+        Context appCtx = ctx.getApplicationContext();
+        if (appCtx == null) {
+            appCtx = ctx;
+        }
+        sAppContext = appCtx;
+        registerConfigObserverOnce(appCtx);
+        final Context refreshCtx = appCtx;
+        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, true));
+    }
+
+    private static void registerConfigObserverOnce(Context ctx) {
+        if (sObserverRegistered) {
+            return;
+        }
+        synchronized (REFRESH_LOCK) {
+            if (sObserverRegistered) {
+                return;
+            }
+            try {
+                ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(ctx, true));
+                    }
+                };
+                ctx.getContentResolver().registerContentObserver(CONFIG_URI, true, observer);
+                sObserverRegistered = true;
+            } catch (Throwable t) {
+                HookEntry.logE("SBrowserHook: registerConfigObserver failed", t);
+            }
+        }
+    }
+
+    private static boolean shouldUnlockAskAi(Context hintCtx) {
+        ensureConfigFresh(hintCtx);
+        return sConfigLoaded && sAskAiEnabled;
+    }
+
+    private static boolean shouldBypassCountryExclusion() {
+        ensureConfigFresh(null);
+        return sConfigLoaded && sAskAiEnabled && sBypassCountry;
+    }
+
+    private static void ensureConfigFresh(Context hintCtx) {
+        Context ctx = resolveAppContext(hintCtx);
+        if (ctx == null) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!sConfigLoaded) {
+            if (now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS) {
+                refreshConfigSync(ctx, false);
+            }
+            return;
+        }
+        if (now - sLastRefreshElapsedMs >= CONFIG_TTL_MS
+                && now - sLastAttemptElapsedMs >= CONFIG_TTL_MS) {
+            sLastAttemptElapsedMs = now;
+            final Context refreshCtx = ctx;
+            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
+        }
+    }
+
+    private static Context resolveAppContext(Context hintCtx) {
+        Context cached = sAppContext;
+        if (cached != null) {
+            return cached;
+        }
+        if (hintCtx != null) {
+            ensureInitialized(hintCtx);
+            return sAppContext;
+        }
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object app = XposedHelpers.callStaticMethod(atCls, "currentApplication");
+            if (app instanceof Application) {
+                ensureInitialized((Application) app);
+                return sAppContext;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void refreshConfigSync(Context ctx, boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        if (!force) {
+            if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+                return;
+            }
+            if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+                return;
+            }
+        }
+        synchronized (REFRESH_LOCK) {
+            now = SystemClock.elapsedRealtime();
+            if (!force) {
+                if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+                    return;
+                }
+                if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+                    return;
+                }
+            }
+            sLastAttemptElapsedMs = now;
+            try {
+                Bundle res = ctx.getContentResolver().call(
+                        CONFIG_URI,
+                        CONFIG_METHOD_GET,
+                        null,
+                        null);
+                if (res == null) {
+                    return;
+                }
+                sAskAiEnabled = res.getBoolean(KEY_ENABLED, false);
+                sBypassCountry = res.getBoolean(KEY_BYPASS_COUNTRY, true);
+                sConfigLoaded = true;
+                sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
+                LOGGED_CONFIG_ERROR.set(false);
+            } catch (Throwable t) {
+                if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
+                    HookEntry.logE("SBrowserHook: refreshConfigSync failed", t);
+                }
+            }
+        }
+    }
+}

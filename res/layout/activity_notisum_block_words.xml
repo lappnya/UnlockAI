@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="utf-8"?>
+<dev.oneuiproject.oneui.layout.ToolbarLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/toolbar_layout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:expandable="false"
+    app:expanded="false"
+    app:handleInsets="true"
+    app:mainRoundedCorners="none"
+    app:title="@string/notisum_block_words_title">
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/oui_des_round_and_bgcolor"
+        android:fillViewport="true"
+        android:overScrollMode="always"
+        app:layout_location="main_content">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="12dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="28dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_oneui_focus_block"
+                android:clipToOutline="true"
+                android:orientation="vertical"
+                android:paddingStart="20dp"
+                android:paddingTop="18dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="18dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sec"
+                    android:paddingBottom="10dp"
+                    android:text="添加拦截词"
+                    android:textColor="@color/oui_des_appinfolayout_sub_text_color"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/edit_block_words_input"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_prompt_preview"
+                    android:fontFamily="sec"
+                    android:gravity="top|start"
+                    android:hint="输入想跳过的词（如 广告、拼多多；可用逗号或换行一次加多个）"
+                    android:importantForAutofill="no"
+                    android:inputType="textMultiLine"
+                    android:lineSpacingMultiplier="1.25"
+                    android:maxLines="4"
+                    android:minLines="2"
+                    android:padding="14dp"
+                    android:textColor="@color/oui_des_primary_text_color"
+                    android:textColorHint="@color/notisum_sub_text"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/btn_add_block_words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_chip_selected"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sec"
+                    android:gravity="center"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="添加到拦截列表"
+                    android:textColor="@color/notisum_user_bubble_text"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_oneui_focus_block"
+                android:clipToOutline="true"
+                android:orientation="vertical"
+                android:paddingStart="20dp"
+                android:paddingTop="18dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="18dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingBottom="12dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sec"
+                        android:text="已启用的拦截词（点击标签移除）"
+                        android:textColor="@color/oui_des_appinfolayout_sub_text_color"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_block_words_count"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sec"
+                        android:textColor="@color/notisum_accent_blue"
+                        android:textSize="12.5sp" />
+                </LinearLayout>
+
+                <com.lapp.unlockai.ui.FlowWrapLayout
+                    android:id="@+id/flow_block_words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content" />
+
+                <TextView
+                    android:id="@+id/tv_block_words_empty"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="sec"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp"
+                    android:text="当前未启用任何拦截词，符合字数条件的通知均可能进入摘要。"
+                    android:textColor="@color/oui_des_appinfolayout_sub_text_color"
+                    android:textSize="13.5sp"
+                    android:visibility="gone" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="16dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/notisum_divider" />
+
+                <TextView
+                    android:id="@+id/btn_reset_block_words"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_action_pill"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:fontFamily="sec"
+                    android:gravity="center"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="恢复默认验证码/取件码拦截词"
+                    android:textColor="@color/notisum_accent_blue"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="sec"
+                android:paddingStart="16dp"
+                android:paddingTop="14dp"
+                android:paddingEnd="16dp"
+                android:text="匹配时不区分英文大小写；通知标题或正文（含叠加历史记录应用的未读历史）只要包含任一拦截词，就会直接跳过摘要并免除冷却倒计时。"
+                android:textColor="@color/oui_des_appinfolayout_sub_text_color"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
+</dev.oneuiproject.oneui.layout.ToolbarLayout>

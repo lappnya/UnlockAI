@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="com.samsung.android.intellivoiceservice.permission.BIND_SUMMARIZATION_SERVICE_FOR_EXTERNAL" />
+
+    <queries>
+        <package android:name="com.samsung.android.intellivoiceservice" />
+        <package android:name="com.sec.android.app.shealth" />
+        <package android:name="com.sec.android.app.sbrowser" />
+        <package android:name="com.sec.android.daemonapp" />
+    </queries>
+
+    <application
+        android:name=".ui.UnlockAiApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/OneUITheme">
+        <meta-data
+            android:name="theming-meta"
+            android:value="meta_998_sesl_app" />
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="三星国行 AI 增强模块" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+        </activity>
+
+        <activity-alias
+            android:name=".ui.LauncherOneUi5"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.LauncherOneUi8Light"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_oneui8_light"
+            android:roundIcon="@mipmap/ic_launcher_oneui8_light_round"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".ui.LauncherOneUi8Dark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_oneui8_dark"
+            android:roundIcon="@mipmap/ic_launcher_oneui8_dark_round"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.ModelSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.AppearanceSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.IconSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.NotiSumSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.NotiSumBackendSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.NotiSumConditionSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.NotiSumBlockWordsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.NotiSumHistoryAppsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.NotiSumAboutActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.HealthInSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.HealthInAboutActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.AskAiSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.AskAiAboutActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.WeatherGoSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.WeatherGoAboutActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.NotiSumPromptActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.NotiSumTestActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.LocalChatTestActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity
+            android:name=".ui.TestChatSettingsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <provider
+            android:name=".ui.NotiSumConfigProvider"
+            android:authorities="com.lapp.unlockai.config"
+            android:exported="true" />
+    </application>
+</manifest>

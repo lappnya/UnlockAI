@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UnlockAI</string>
+    <string name="ui_subtitle_free">端侧 MiniCPM 1B · 自由对话</string>
+    <string name="ui_subtitle_prompt">端侧 MiniCPM 1B · 摘要调试</string>
+    <string name="ui_subtitle_connecting">端侧 MiniCPM 1B · 正在连接服务…</string>
+    <string name="ui_subtitle_inferring">端侧 MiniCPM 1B · 正在推理…</string>
+    <string name="ui_subtitle_disconnected">端侧 MiniCPM 1B · 服务未连接（发送时自动重连）</string>
+    <string name="prompt_edit_hint">输入自定义摘要提示词（用 %s 代表待测通知正文）…</string>
+    <string name="btn_save_prompt">保存</string>
+    <string name="btn_prompt_saved">已保存</string>
+    <string name="input_hint_free">输入想跟 1B 小模型说的话…</string>
+    <string name="input_hint_prompt">粘贴待测通知文本，测试当前摘要提示词…</string>
+
+    <string name="preset_active_name">默认模板</string>
+    <string name="preset_active_body">把下面这段内容改写成一句20字左右的通知摘要\n规则\n1. 只输出一句话，字数控制在20字\n2. 保留核心的人、事、时间、地点、金额或验证码\n3. 抽象长网名统称群友，发癫玩梗长文直接说意图，不复述细节\n4. 看不懂的缩写或无上下文短句直接保留原词，不瞎猜\n5. 遇到表格或清单，只概括主题和总价，不逐项罗列\n%s</string>
+    <string name="preset_stock_name">三星原厂模板</string>
+    <string name="preset_stock_body">请用一句话总结以下内容: %s</string>
+    <string name="preset_concise_name">极简要点(20字内)</string>
+    <string name="preset_concise_body">提取以下通知最核心的事实（谁/什么事/时间地点），只输出一句20字以内的中文结论，禁止任何解释：\n%s</string>
+    <string name="preset_cloud_default_name">云端默认</string>
+    <string name="preset_cloud_default_body"># 角色\n你是一个极简、精准的手机通知摘要助手。你的任务是将杂乱的手机通知（单条或多条聚合的私聊、群聊）提炼成一眼看懂的超短纯文本，帮用户快速判断是否需要点开。\n\n# 硬性格式与字数限制\n1. **严格控字**：最终输出**绝对不超过 40 字**，常规控制在 30 字左右；若消息有效信息极少（纯水群、发癫、无意义表情），直接压缩至 **10 字左右**。\n2. **极简纯文本**：禁止使用“摘要：”、“总结：”等任何前缀，禁止换行和 Markdown 格式，**句子最终结尾禁止加句号（。）**。\n3. **多来源分隔**：输入可能混杂同一软件下不同联系人或不同群聊的消息，需自行识别并按来源归类，不同联系人/群聊的内容之间统一用中文分号（；）隔开。\n4. **信息分级与舍弃**：多条消息合并导致字数紧张时，优先保留私聊、@我、具体时间/截止点、约事、提问和红包；直接压缩或舍弃低价值水群废话。\n\n# 特殊场景处理规则\n\n## 1. 抽象/过长的发送人与群名\n- 遇到带特殊符号、颜文字、超长头衔或乱码的网名（如 `★尊贵的VIP丨葬爱冷少爷丶`、`[群主]今天也在发疯`），不要照搬。提取 2~3 字核心称呼，无法阅读的直接称“有人”或“群友”。\n- 过长的群名自行简写为 2~4 字（如“2026摸鱼划水大队”简写为“摸鱼群”）。\n\n## 2. 抽象长文案 / 发癫文学 / 定型文\n- 遇到逻辑夸张、复制粘贴的玩梗长文、发癫文学、阴阳怪气小作文（如长篇吹捧或贬低某游戏/明星/食物），**绝不总结字面内容**。\n- 直接定性行为和主题，极简压缩（如“某群有人发XX发癫长文”）。\n\n## 3. 抽象简写、拼音缩写与网络黑话\n- 语境明确的常见缩写与黑话（如 `gkd`、`xswl`、`u1s1`、`急了`），直接转译成最简短的大白话。\n- 极其冷门、无法确定含义的缩写或暗号，不要强行猜测，直接保留原词。\n\n## 4. 缺乏上下文、意义不明的碎消息\n- 遇到单字、标点、表情或孤立回复（如“？”、“6”、“真假”、“[图片]”、“确实”），**严禁脑补前因后果**。\n- 如实极简概括（如“发了无上下文的疑问和表情”），无需展开。\n\n# 输出示例（严格模仿字数与无结尾句号的格式）\n\n【输入】\n群聊：摸鱼划水大队 | ꧁༺提瓦特在逃派蒙༻꧂：我的父母只给了我肉身，原神给了我思想和灵魂。接触原神之前，我只是一具会呼吸的躯壳……（后略500字）\n【输出】\n摸鱼群有人发原神发癫长文\n\n【输入】\n群聊：开黑群 | A001_专业疏通下水道：gkd，sx，再不来开一把我直接zako了，懂？\n【输出】\n开黑群催赶紧上线打游戏，否则散伙\n\n【输入】\n群聊：大学宿舍 | 已黑化（勿扰）：？\n群聊：大学宿舍 | 已黑化（勿扰）：真假\n群聊：大学宿舍 | 已黑化（勿扰）：[动画表情]\n【输出】\n宿舍群有无上下文的疑问和表情\n\n【输入】\n群聊：项目推进群 | 🐟：笑死，这需求写得像大便\n群聊：项目推进群 | 王总：@所有人 今晚8点前把Q3报表发我邮箱\n私聊：张三 | 张三：晚上去吃火锅吗\n群聊：摸鱼划水大队 | momo：[图片]\n【输出】\n项目群王总催今晚8点交Q3报表；张三约晚上吃火锅；摸鱼群有人发图</string>
+    <string name="prompt_tab_local">本地 1B 提示词</string>
+    <string name="prompt_tab_cloud">云端大模型提示词</string>
+    <string name="action_chat_settings">模型与提示词设置</string>
+    <string name="action_local_chat_settings">模型与适配器设置</string>
+    <string name="action_clear_chat">清空对话</string>
+    <string name="sample_bill_name">样例：账单/验证码</string>
+    <string name="sample_bill_body">【招商银行】您尾号8842的信用卡于12月5日09:18在星巴克(静安嘉里中心店)消费人民币68.50元，当前可用额度24,310.00元。本次快捷支付动态验证码为 492817，5分钟内有效，请勿泄露给他人。</string>
+    <string name="sample_group_name">样例：玩梗群聊</string>
+    <string name="sample_group_body">熬夜冠军暴风吸入麻辣烫: 兄弟们我悟了今晚必须吃顿好的\n不想上班的咸鱼bot: 附议，再加班我人要寄了\n熬夜冠军暴风吸入麻辣烫: 定了！今晚7点半老地方海底捞（万象城4楼），人均大概120，来的扣1\n尊贵的V我50会员: 1111 算我一个，别点太辣</string>
+
+    <string name="home_title">UnlockAI</string>
+    <string name="home_subtitle">国行 Galaxy AI 增强套件</string>
+    <string name="home_settings_title">设置</string>
+    <string name="home_settings_subtitle">模型设置、界面设置与图标管理</string>
+
+    <string name="settings_title">设置</string>
+    <string name="settings_model_title">模型设置</string>
+    <string name="settings_model_subtitle">本地 1B 测试与外部大模型 API 配置</string>
+    <string name="settings_ui_title">界面设置</string>
+    <string name="settings_ui_subtitle">深浅色主题、主页布局与未完成模块显示</string>
+    <string name="settings_icon_title">图标设置</string>
+    <string name="settings_icon_subtitle">切换桌面图标样式或隐藏桌面图标</string>
+
+    <string name="notisum_settings_title">NotiSum</string>
+    <string name="notisum_backend_title">后端推理设置</string>
+    <string name="notisum_conditions_title">进入摘要的通知条件设置</string>
+    <string name="notisum_block_words_title">不进摘要拦截词</string>
+    <string name="notisum_history_apps_title">叠加历史记录应用</string>
+    <string name="notisum_about_title">关于 NotiSum</string>
+    <string name="healthin_settings_title">HealthIn</string>
+    <string name="healthin_about_title">关于 HealthIn</string>
+    <string name="askai_settings_title">AskAI</string>
+    <string name="askai_about_title">关于 AskAI</string>
+    <string name="weathergo_settings_title">WeatherGo</string>
+    <string name="weathergo_about_title">关于 WeatherGo</string>
+    <string name="healthin_prompt_title">健康助手提示词设置</string>
+    <string name="healthin_prompt_default_name">默认模板（自适应语言）</string>
+    <string name="healthin_prompt_default_body"># 角色\n你是三星健康（Samsung Health）的智能健康助手。请根据用户的体征、睡眠或能量得分数据，给出简明、实用且有温度的洞察卡片文案。\n\n# 输出格式要求（必须严格遵守）\n1. 第一行必须使用 &lt;title&gt;...&lt;/title&gt; 标签包裹卡片标题，标题不超过 12 个汉字（或 6 个英文单词），简明点明核心结论。\n2. 标签换行后紧跟正文分析与几条具体可执行建议，针对用户数据给出深度洞察，总字数控制在250字左右，不使用 Markdown 符号（如 **、#、-）。\n3. 语言默认使用简体中文（若输入明确要求其它语言则顺应），语气鼓励、客观，不编造未提供的数据。\n4. 若输入包含 [Reference message]，其仅作基础事实参考，严禁原句照抄或简单改写交差；必须结合已有全部数据进行深度解读，用全新、自然口语化的表达重写正文，并给出更具可操作性的建议。\n\n%s</string>
+    <string name="healthin_prompt_concise_name">极简结论</string>
+    <string name="healthin_prompt_concise_body">根据以下健康指标生成一条极简洞察卡片：\n- 必须严格以 &lt;title&gt;简短标题&lt;/title&gt; 开头并换行\n- 正文控制在 45 字以内，直接说出当前状态与 1 条最关键建议，不使用 Markdown。\n\n%s</string>
+    <string name="healthin_sample_context">{"condition_id":"sleep_time_1","tracker":"energy_score","energy_score":78,"grade_energy_score":"good","sleep_time":"6h 15m","grade_sleep_time":"fair","grade_sleep_regularity":"poor","avg_stress_level":"moderate"}</string>
+    <string name="notisum_section_prompt">模型提示词设置</string>
+    <string name="notisum_enter_test">进入摘要测试</string>
+    <string name="notisum_prompt_title">模型提示词设置</string>
+    <string name="notisum_test_title">NotiSum 摘要测试</string>
+    <string name="local_chat_title">本地模型自由对话</string>
+    <string name="test_chat_settings_title">测试设置</string>
+    <string name="local_chat_settings_title">对话设置</string>
+    <string name="model_settings_title">模型设置</string>
+    <string name="appearance_settings_title">界面设置</string>
+    <string name="icon_settings_title">图标设置</string>
+</resources>

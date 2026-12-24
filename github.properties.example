@@ -1,0 +1,6 @@
+# Copy this file to github.properties (git-ignored) and fill in your GitHub username
+# and a Personal Access Token (classic) with `read:packages` scope to download
+# tribalfs/oneui-design and sesl8 dependencies from GitHub Packages.
+# Alternatively, set environment variables GPR_USER / GPR_KEY (or GITHUB_ACTOR / GITHUB_TOKEN).
+gpr.user=YOUR_GITHUB_USERNAME
+gpr.key=YOUR_GITHUB_READ_PACKAGES_TOKEN

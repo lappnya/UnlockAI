@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>android</item>
+        <item>com.samsung.android.intellivoiceservice</item>
+        <item>com.samsung.android.offline.languagemodel.chn</item>
+        <item>com.android.systemui</item>
+        <item>com.sec.android.app.shealth</item>
+        <item>com.sec.android.app.sbrowser</item>
+        <item>com.sec.android.daemonapp</item>
+        <item>com.samsung.android.app.dressroom</item>
+        <item>com.samsung.android.wallpaper.live</item>
+    </string-array>
+</resources>
