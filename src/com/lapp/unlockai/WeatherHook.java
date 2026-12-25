@@ -1118,14 +1118,13 @@ public final class WeatherHook {
         try {
             Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
             for (Method m : injectorCls.getDeclaredMethods()) {
-                if (m.getParameterCount() != 0) {
+                if (m.getParameterCount() != 0 || m.isSynthetic() || m.isBridge()) {
                     continue;
                 }
                 String name = m.getName();
                 if (name.startsWith("getApiBaseUrl")) {
-                    XposedBridge.hookAllMethods(
-                            injectorCls,
-                            name,
+                    HookEntry.hookExactMethod(
+                            m,
                             new XC_MethodHook() {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -1139,9 +1138,8 @@ public final class WeatherHook {
                                 }
                             });
                 } else if (name.startsWith("getApiKey")) {
-                    XposedBridge.hookAllMethods(
-                            injectorCls,
-                            name,
+                    HookEntry.hookExactMethod(
+                            m,
                             new XC_MethodHook() {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -1156,9 +1154,8 @@ public final class WeatherHook {
                                 }
                             });
                 } else if (name.startsWith("getPartnerCode")) {
-                    XposedBridge.hookAllMethods(
-                            injectorCls,
-                            name,
+                    HookEntry.hookExactMethod(
+                            m,
                             new XC_MethodHook() {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
@@ -1173,9 +1170,8 @@ public final class WeatherHook {
                                 }
                             });
                 } else if (name.startsWith("getCountryCode")) {
-                    XposedBridge.hookAllMethods(
-                            injectorCls,
-                            name,
+                    HookEntry.hookExactMethod(
+                            m,
                             new XC_MethodHook() {
                                 @Override
                                 protected void beforeHookedMethod(MethodHookParam param) {
