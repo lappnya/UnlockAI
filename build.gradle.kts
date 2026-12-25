@@ -10,8 +10,8 @@ android {
         applicationId = "com.lapp.unlockai"
         minSdk = 34
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.4.0-rc.1"
+        versionCode = 23
+        versionName = "1.5.0-beta.1"
     }
 
     sourceSets {

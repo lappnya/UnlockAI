@@ -70,6 +70,7 @@ public final class WeatherHook {
     private static final AtomicBoolean LOGGED_WEATHER_REGION = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_REGION_PROVIDER = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_REMOTE_CP_CONFIG = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_HYBRID_POLICY = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_PROFILE_CONFIG = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_SETTINGS_DS = new AtomicBoolean(false);
     private static final AtomicBoolean HOOKED_DEVICE_SERVICE = new AtomicBoolean(false);
@@ -188,6 +189,10 @@ public final class WeatherHook {
             return false;
         }
         return sFullRegion && !isChinaTarget(sTargetCp);
+    }
+
+    private static boolean shouldEnableChinaHybridCards() {
+        return isActive() && sFullRegion && isChinaTarget(sTargetCp);
     }
 
     private static void ensureConfigFresh() {
@@ -719,8 +724,15 @@ public final class WeatherHook {
     }
 
     private static void hookWeatherPolicyManagerImpl(ClassLoader cl) {
+        Class<?> policyCls;
         try {
-            Class<?> policyCls = XposedHelpers.findClass(WEATHER_POLICY_MANAGER_IMPL_CLASS, cl);
+            policyCls = XposedHelpers.findClass(WEATHER_POLICY_MANAGER_IMPL_CLASS, cl);
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: WeatherPolicyManagerImpl not found", t);
+            return;
+        }
+
+        try {
             XposedBridge.hookAllMethods(
                     policyCls,
                     "supportRemoteCpConfig",
@@ -738,6 +750,36 @@ public final class WeatherHook {
                     });
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook supportRemoteCpConfig failed", t);
+        }
+
+        String[] hybridPolicyMethods = {
+                "supportLifeStyle",
+                "supportRadar",
+                "supportPollen",
+                "supportInsightCard"
+        };
+        for (String methodName : hybridPolicyMethods) {
+            try {
+                XposedHelpers.findAndHookMethod(
+                        policyCls,
+                        methodName,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!shouldEnableChinaHybridCards()) {
+                                    return;
+                                }
+                                param.setResult(Boolean.TRUE);
+                                if (LOGGED_HYBRID_POLICY.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "WeatherHook: China hybrid policy enabled (LifeStyle/Radar/Pollen/Insight) for "
+                                                    + sTargetCp);
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                HookEntry.logE("WeatherHook: hook " + methodName + " failed", t);
+            }
         }
     }
 
