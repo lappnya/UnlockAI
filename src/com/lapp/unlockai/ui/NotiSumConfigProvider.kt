@@ -71,6 +71,10 @@ class NotiSumConfigProvider : ContentProvider() {
                 Bundle().apply {
                     putBoolean(KEY_ENABLED, UnlockAiPrefs.isNiceGalleryEnabled(ctx))
                     putString(KEY_NICEGALLERY_COUNTRY_ISO, region.code)
+                    putBoolean(
+                        KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK,
+                        UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
+                    )
                 }
             }
 
@@ -293,6 +297,8 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_WEATHERGO_FULL_REGION = "weathergo_full_region"
         const val KEY_WEATHERGO_WALLPAPER_PROBE = "weathergo_wallpaper_probe"
         const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
+        const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
+            "nicegallery_remove_visible_watermark"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"
         const val KEY_COOLDOWN_SEC = "cooldown_sec"
         const val KEY_SINGLE_MIN_CHARS = "single_min_chars"

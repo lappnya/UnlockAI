@@ -10,6 +10,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.SwitchPreferenceCompat
 import com.lapp.unlockai.R
 import dev.oneuiproject.oneui.preference.InsetPreferenceCategory
 
@@ -32,6 +33,7 @@ class NiceGallerySettingsActivity : AppCompatActivity() {
 class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
 
     private lateinit var regionPref: Preference
+    private lateinit var removeWatermarkPref: SwitchPreferenceCompat
     private lateinit var openGalleryPref: Preference
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -51,6 +53,20 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(regionPref)
+
+        removeWatermarkPref = SwitchPreferenceCompat(ctx).apply {
+            key = "nicegallery_remove_visible_watermark"
+            title = "去除 AI 编辑可见水印"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceChangeListener { _, newValue ->
+                val enabled = newValue as? Boolean ?: false
+                UnlockAiPrefs.setNiceGalleryRemoveVisibleWatermarkEnabled(ctx, enabled)
+                syncFromPrefs(pendingRemoveWatermark = enabled)
+                true
+            }
+        }
+        screen.addPreference(removeWatermarkPref)
 
         screen.addPreference(InsetPreferenceCategory(ctx))
 
@@ -130,10 +146,22 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             .show()
     }
 
-    private fun syncFromPrefs(pendingRegion: NiceGalleryRegionOption? = null) {
+    private fun syncFromPrefs(
+        pendingRegion: NiceGalleryRegionOption? = null,
+        pendingRemoveWatermark: Boolean? = null
+    ) {
         val ctx = context ?: return
         val region = pendingRegion ?: UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
         regionPref.summary = "${region.label}（${region.code}）"
+
+        val removeWm = pendingRemoveWatermark
+            ?: UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
+        removeWatermarkPref.isChecked = removeWm
+        removeWatermarkPref.summary = if (removeWm) {
+            "保存 AI 编辑照片时跳过左下角可见水印（保留隐形水印与 C2PA 元数据）"
+        } else {
+            "保持原厂保存行为，保留左下角 AI 可见水印"
+        }
 
         val editorVersion = resolvePhotoEditorVersion(ctx)
         openGalleryPref.summary = if (editorVersion != null) {

@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.5.1-release.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.6.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---
@@ -16,7 +16,8 @@
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
 | **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
-| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，超时或异常本次补全直接失败）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
+| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，超时或异常本次补全直接失败；动态雷达图自适应探测服务器最高缩放档位，温度图层锁定市级 `lod=7`）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
+| **NiceGallery** | 图片编辑器海外云端 AI 服务商与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选区域全球节点（默认 **美国 `US` → 美洲 `use2`**，英国 `GB` → 欧洲 `euw1`，韩/日/新/港 → 亚洲 `apne2`），自动清理国行/海外旧缓存，关开关即一键恢复国行原厂；另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
 
 ---
 
@@ -44,12 +45,13 @@
 | `com.sec.android.daemonapp` | 三星天气 | WeatherGo |
 | `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（实验性天气壁纸） |
 | `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（实验性天气壁纸） |
+| `com.sec.android.mimage.photoretouching` | 三星图片编辑器 | NiceGallery |
 
 ---
 
 ## 架构与 Hook 逻辑思维导图
 
-四个模块统一由 `HookEntry` 按目标包名分发，并通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`），所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
+五个模块统一由 `HookEntry` 按目标包名分发，并通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`、`/nicegallery`），所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
 
 ### 1. NotiSum（智能通知摘要与规则管理）
 
@@ -165,6 +167,27 @@ flowchart LR
     W3 --> W3b["两进程 SemFloatingFeature.getString 为 WALLPAPER_STYLE 追加 ,GENWEATHER"]
     W3 --> W3c["DressRoomDexResolver: DEX 锚点定位混淆方法 (无盲猜短名兜底)"]
     W3 --> W3d["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过模型下载弹窗 (不支持 AI 照片重绘)"]
+```
+
+### 5. NiceGallery（图片编辑器海外云端 AI 与去可见水印）
+
+```mermaid
+flowchart LR
+    NG["NiceGallery 图片编辑器模块 (仅主进程 com.sec.android.mimage.photoretouching)"]
+
+    NG --> N1["配置同步与缓存管理"]
+    N1 --> N1a["Application.onCreate 前置读私有缓存, 缺失 250ms 限时后台拉取, 监听 /nicegallery (5m TTL 异步刷新)"]
+    N1 --> N1b["三态自动清缓存: 开启清国行 / 换地区或集群不符重拉 / 关闭清海外自动恢复国行原厂"]
+
+    NG --> N2["地区身份改写与节点强制锁定"]
+    N2 --> N2a["SemSystemProperties.getCountryIso 与 ro.csc.countryiso_code 改为所选国家 (默认 US)"]
+    N2 --> N2b["DeviceUtils.setMcc 与 setNetworkCountryCode 同步改写 SIM 与驻网国家头"]
+    N2 --> N2c["SCSConfiguration / SCSLLMConfiguration setConfigServer 防国行 MapProvider 覆盖为国内地址"]
+    N2 --> N2d["getServerTarget / saveSCSEndpoint 强制锁定集群 (US -> use2, GB -> euw1, KR/JP/SG/HK -> apne2)"]
+
+    NG --> N3["去除 AI 编辑可见水印 (可选, 默认关)"]
+    N3 --> N3a["NiceGalleryDexResolver: 双日志锚点 + 静态方法签名定位绘制方法并缓存 (无盲猜兜底)"]
+    N3 --> N3b["开关开启时仅跳过左下角可见水印绘制, 完整保留隐形水印、C2PA 元数据与普通相机/相框水印"]
 ```
 
 ---

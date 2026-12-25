@@ -290,6 +290,8 @@ object UnlockAiPrefs {
     private const val KEY_WEATHERGO_FULL_REGION = "weathergo_full_region"
     private const val KEY_WEATHERGO_WALLPAPER_PROBE = "weathergo_wallpaper_probe"
     private const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
+    private const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
+        "nicegallery_remove_visible_watermark"
     private const val KEY_CLOUD_PRIVACY_ACCEPTED = "cloud_privacy_accepted"
     private const val KEY_NOTISUM_MODEL_MODE = "notisum_model_mode"
     private const val KEY_NOTISUM_HYBRID_TIMEOUT_SEC = "notisum_hybrid_timeout_sec"
@@ -580,6 +582,15 @@ object UnlockAiPrefs {
 
     fun setNiceGalleryRegionOption(context: Context, option: NiceGalleryRegionOption) {
         prefs(context).edit().putString(KEY_NICEGALLERY_COUNTRY_ISO, option.code).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
+    fun isNiceGalleryRemoveVisibleWatermarkEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK, false)
+    }
+
+    fun setNiceGalleryRemoveVisibleWatermarkEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK, enabled).apply()
         notifyNiceGalleryConfigChanged(context)
     }
 

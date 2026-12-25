@@ -3,6 +3,7 @@ package com.lapp.unlockai;
 import android.app.Application;
 import android.content.Context;
 import android.database.ContentObserver;
+import android.graphics.Canvas;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,6 +38,8 @@ public final class NiceGalleryHook {
     private static final String CONFIG_METHOD_GET = "get_nicegallery_config";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_COUNTRY_ISO = "nicegallery_country_iso";
+    private static final String KEY_REMOVE_VISIBLE_WATERMARK =
+            "nicegallery_remove_visible_watermark";
 
     private static final String DEFAULT_COUNTRY_ISO = "US";
     private static final String GLOBAL_CONFIG_SERVER = "scs-config-use2.bixbyllm.com";
@@ -56,6 +59,7 @@ public final class NiceGalleryHook {
     private static final String CACHE_KEY_COUNTRY_ISO = "country_iso";
     private static final String CACHE_KEY_LAST_APPLIED_ENABLED = "last_applied_enabled";
     private static final String CACHE_KEY_LAST_APPLIED_COUNTRY = "last_applied_country_iso";
+    private static final String CACHE_KEY_REMOVE_VISIBLE_WATERMARK = "remove_visible_watermark";
 
     private static final long INIT_SYNC_TIMEOUT_MS = 250L;
     private static final long CONFIG_TTL_MS = 300_000L;
@@ -71,6 +75,7 @@ public final class NiceGalleryHook {
     private static final AtomicBoolean LOGGED_COUNTRY_ISO = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_PROP_COUNTRY_ISO = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_WATERMARK_SKIPPED = new AtomicBoolean(false);
     private static volatile String sLoggedMccCountry = null;
     private static volatile String sLoggedNetCountry = null;
 
@@ -78,6 +83,7 @@ public final class NiceGalleryHook {
     private static volatile Context sAppContext;
     private static volatile boolean sEnabled = false;
     private static volatile String sTargetCountryIso = DEFAULT_COUNTRY_ISO;
+    private static volatile boolean sRemoveVisibleWatermark = false;
     private static volatile Boolean sLastAppliedEnabled = null;
     private static volatile String sLastAppliedCountryIso = null;
     private static volatile boolean sConfigLoaded = false;
@@ -102,6 +108,53 @@ public final class NiceGalleryHook {
         hookDeviceUtils(cl);
         hookScsConfigClass(cl, CLASS_SCS_CONFIG, "SCSConfiguration");
         hookScsConfigClass(cl, CLASS_SCS_LLM_CONFIG, "SCSLLMConfiguration");
+
+        NiceGalleryDexResolver.Anchors anchors = NiceGalleryDexResolver.resolve(lpparam);
+        HookEntry.logI("NiceGalleryHook: DEX anchors " + anchors.summary());
+        if (anchors.hasVisibleWatermark()) {
+            hookVisibleWatermark(
+                    cl, anchors.visibleWatermarkClass, anchors.visibleWatermarkMethod);
+        } else {
+            HookEntry.logI(
+                    "NiceGalleryHook: visible AI watermark anchor missing, skipping");
+        }
+    }
+
+    private static void hookVisibleWatermark(
+            ClassLoader cl, String className, String methodName) {
+        try {
+            Class<?> cls = XposedHelpers.findClass(className, cl);
+            XposedHelpers.findAndHookMethod(
+                    cls,
+                    methodName,
+                    Canvas.class,
+                    Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            maybeScheduleRefresh();
+                            if (sEnabled && sRemoveVisibleWatermark) {
+                                param.setResult(null);
+                                if (LOGGED_WATERMARK_SKIPPED.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "NiceGalleryHook: skipped visible AI watermark ("
+                                                    + className
+                                                    + "."
+                                                    + methodName
+                                                    + ")");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "NiceGalleryHook: hook visible watermark "
+                            + className
+                            + "."
+                            + methodName
+                            + " failed",
+                    t);
+        }
     }
 
     private static void hookApplicationLifecycle(ClassLoader cl) {
@@ -562,16 +615,20 @@ public final class NiceGalleryHook {
             }
             boolean enabled = bundle.getBoolean(KEY_ENABLED, false);
             String country = normalizeCountryIso(bundle.getString(KEY_COUNTRY_ISO));
+            boolean removeWatermark = bundle.getBoolean(KEY_REMOVE_VISIBLE_WATERMARK, false);
 
             boolean prevEnabled = sEnabled;
             String prevCountry = sTargetCountryIso;
+            boolean prevRemoveWatermark = sRemoveVisibleWatermark;
             boolean changed =
                     !sConfigLoaded
                             || prevEnabled != enabled
-                            || !prevCountry.equalsIgnoreCase(country);
+                            || !prevCountry.equalsIgnoreCase(country)
+                            || prevRemoveWatermark != removeWatermark;
 
             sEnabled = enabled;
             sTargetCountryIso = country;
+            sRemoveVisibleWatermark = removeWatermark;
             sConfigLoaded = true;
             sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
             LOGGED_CONFIG_ERROR.set(false);
@@ -579,6 +636,7 @@ public final class NiceGalleryHook {
             if (changed) {
                 LOGGED_COUNTRY_ISO.set(false);
                 LOGGED_PROP_COUNTRY_ISO.set(false);
+                LOGGED_WATERMARK_SKIPPED.set(false);
                 LAST_LOGGED_TARGET.clear();
                 sLoggedMccCountry = null;
                 sLoggedNetCountry = null;
@@ -589,7 +647,9 @@ public final class NiceGalleryHook {
                                 + ") enabled="
                                 + enabled
                                 + ", country="
-                                + country);
+                                + country
+                                + ", removeVisibleWm="
+                                + removeWatermark);
                 ClassLoader cl = sTargetClassLoader;
                 if (cl != null && !"init_sync".equals(reason)) {
                     reconcileAllEndpointCaches(ctx, cl, "config_change:" + reason);
@@ -617,6 +677,8 @@ public final class NiceGalleryHook {
             }
             sEnabled = Boolean.parseBoolean(enabledVal);
             sTargetCountryIso = normalizeCountryIso(countryVal);
+            String removeWmVal = props.getProperty(CACHE_KEY_REMOVE_VISIBLE_WATERMARK);
+            sRemoveVisibleWatermark = Boolean.parseBoolean(removeWmVal);
 
             String lastAppliedEnabledVal = props.getProperty(CACHE_KEY_LAST_APPLIED_ENABLED);
             if (lastAppliedEnabledVal != null) {
@@ -639,6 +701,8 @@ public final class NiceGalleryHook {
         Properties props = new Properties();
         props.setProperty(CACHE_KEY_ENABLED, String.valueOf(sEnabled));
         props.setProperty(CACHE_KEY_COUNTRY_ISO, sTargetCountryIso);
+        props.setProperty(
+                CACHE_KEY_REMOVE_VISIBLE_WATERMARK, String.valueOf(sRemoveVisibleWatermark));
         if (sLastAppliedEnabled != null) {
             props.setProperty(CACHE_KEY_LAST_APPLIED_ENABLED, String.valueOf(sLastAppliedEnabled));
         }
