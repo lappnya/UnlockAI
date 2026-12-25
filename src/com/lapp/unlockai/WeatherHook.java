@@ -75,6 +75,8 @@ public final class WeatherHook {
             "com.samsung.android.weather.networkapi.network.retrofit.WeatherRetrofitService";
     private static final String TWC_AUTH_INTERCEPTOR_CLASS =
             "com.samsung.android.weather.networkapi.network.retrofit.twc.TwcAuthInterceptor";
+    private static final String REFRESH_WORKER_CLASS =
+            "com.samsung.android.weather.sync.worker.RefreshWorker";
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object REFRESH_LOCK = new Object();
@@ -1185,6 +1187,66 @@ public final class WeatherHook {
             }
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook NetworkServiceInjector getters failed", t);
+        }
+
+        try {
+            Class<?> workerCls = XposedHelpers.findClass(REFRESH_WORKER_CLASS, cl);
+            XposedBridge.hookAllMethods(
+                    workerCls,
+                    "run",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableChinaHybridCards()) {
+                                return;
+                            }
+                            if (isManualRefreshWorker(param.thisObject)) {
+                                WeatherHybridHelper.markManualRefreshStarted();
+                            } else {
+                                WeatherHybridHelper.markBackgroundRefreshStarted();
+                            }
+                        }
+                    });
+            XC_MethodHook endHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (isManualRefreshWorker(param.thisObject)) {
+                        WeatherHybridHelper.markManualRefreshEnded();
+                    }
+                }
+            };
+            XposedBridge.hookAllMethods(workerCls, "success", endHook);
+            XposedBridge.hookAllMethods(workerCls, "failure", endHook);
+            XposedBridge.hookAllMethods(workerCls, "idle", endHook);
+            XposedBridge.hookAllMethods(workerCls, "cancel", endHook);
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook RefreshWorker failed", t);
+        }
+    }
+
+    private static boolean isManualRefreshWorker(Object worker) {
+        if (worker == null) {
+            return false;
+        }
+        try {
+            Object workerParam = XposedHelpers.callMethod(worker, "getWorkerParam");
+            if (workerParam == null) {
+                return false;
+            }
+            Object refreshParam = XposedHelpers.callMethod(workerParam, "getRefreshParam");
+            if (refreshParam == null) {
+                return false;
+            }
+            Object reason = XposedHelpers.callMethod(refreshParam, "getReason");
+            if (reason == null) {
+                return false;
+            }
+            if (reason instanceof Enum<?>) {
+                return "Manual".equals(((Enum<?>) reason).name());
+            }
+            return "Manual".equals(String.valueOf(reason));
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 }

@@ -28,13 +28,11 @@ import java.util.regex.Pattern;
  * using the app's built-in TwcWeatherAndLocationApi and ConvertRemoteWeather.
  */
 final class WeatherHybridHelper {
-    private static final long TWC_BG_TIMEOUT_SEC = 60L;
-    private static final long TWC_FG_WAIT_SEC = 5L;
-    private static final long SEARCH_TIMEOUT_SEC = 5L;
+    private static final long TWC_TIMEOUT_SEC = 60L;
+    private static final long SEARCH_TIMEOUT_SEC = 15L;
     private static final long CONVERT_TIMEOUT_SEC = 15L;
-    private static final long CACHE_FRESH_TTL_MS = 15L * 60L * 1000L;
-    private static final long CACHE_STALE_TTL_MS = 6L * 60L * 60L * 1000L;
-    private static final long FAIL_COOLDOWN_MS = 3L * 60L * 1000L;
+    private static final long CACHE_TTL_MS = 15L * 60L * 1000L;
+    private static final long MANUAL_REFRESH_WINDOW_MS = 120L * 1000L;
 
     private static final String TWC_WEATHER_API_CLASS =
             "com.samsung.android.weather.networkapi.api.api.twc.TwcWeatherAndLocationApi";
@@ -61,10 +59,6 @@ final class WeatherHybridHelper {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Object>> IN_FLIGHT =
             new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> FETCH_COOLDOWN_UNTIL =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> SEARCH_COOLDOWN_UNTIL =
-            new ConcurrentHashMap<>();
 
     private static final AtomicBoolean LOGGED_MERGE_SUCCESS = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_MERGE_ERROR = new AtomicBoolean(false);
@@ -79,6 +73,7 @@ final class WeatherHybridHelper {
     private static volatile String sTwcApiKey;
     private static volatile String sTwcBaseUrl;
     private static volatile String sTwcPartnerCode;
+    private static volatile long sManualRefreshUntilMs = 0L;
 
     private static final class CacheEntry {
         final Object twcWeather;
@@ -221,6 +216,30 @@ final class WeatherHybridHelper {
         return sTwcPartnerCode;
     }
 
+    static void markManualRefreshStarted() {
+        sManualRefreshUntilMs = SystemClock.elapsedRealtime() + MANUAL_REFRESH_WINDOW_MS;
+    }
+
+    static void markBackgroundRefreshStarted() {
+        sManualRefreshUntilMs = 0L;
+    }
+
+    static void markManualRefreshEnded() {
+        sManualRefreshUntilMs = 0L;
+    }
+
+    private static boolean isManualRefreshActive() {
+        long until = sManualRefreshUntilMs;
+        if (until <= 0L) {
+            return false;
+        }
+        if (SystemClock.elapsedRealtime() > until) {
+            sManualRefreshUntilMs = 0L;
+            return false;
+        }
+        return true;
+    }
+
     static void enrichChinaWeatherIfNeeded(ClassLoader cl, Object cnWeather, Object targetUnits) {
         if (cl == null || cnWeather == null || targetUnits == null) {
             return;
@@ -248,57 +267,44 @@ final class WeatherHybridHelper {
         double lon = coords[1];
         String coordKey = String.format(Locale.US, "%.2f,%.2f", lat, lon);
 
+        boolean isManual = isManualRefreshActive();
         long now = SystemClock.elapsedRealtime();
         CacheEntry entry = TWC_CACHE.get(coordKey);
-        if (entry != null) {
-            long ageMs = now - entry.timestampMs;
-            if (ageMs < CACHE_FRESH_TTL_MS) {
-                mergeIntoChinaWeather(cnWeather, entry.twcWeather);
-                return;
-            }
-            if (ageMs < CACHE_STALE_TTL_MS) {
-                mergeIntoChinaWeather(cnWeather, entry.twcWeather);
-                if (!isInCooldown(FETCH_COOLDOWN_UNTIL, coordKey, now)) {
-                    triggerBackgroundFetchIfNeeded(cl, coordKey, lat, lon, targetUnits);
-                }
-                return;
-            }
+        if (entry != null && (now - entry.timestampMs) >= CACHE_TTL_MS) {
             TWC_CACHE.remove(coordKey, entry);
+            entry = null;
         }
 
-        if (isInCooldown(FETCH_COOLDOWN_UNTIL, coordKey, now)) {
+        if (!isManual) {
+            if (entry != null) {
+                mergeIntoChinaWeather(cnWeather, entry.twcWeather);
+                return;
+            }
+            Object twcWeather = fetchTwcWeatherBlocking(cl, coordKey, lat, lon, targetUnits, false);
+            if (twcWeather == null) {
+                return;
+            }
+            TWC_CACHE.putIfAbsent(
+                    coordKey, new CacheEntry(twcWeather, SystemClock.elapsedRealtime()));
+            mergeIntoChinaWeather(cnWeather, twcWeather);
             return;
         }
 
-        CompletableFuture<Object> active =
-                triggerBackgroundFetchIfNeeded(cl, coordKey, lat, lon, targetUnits);
-        Object twcWeather = awaitForegroundQuietly(active);
+        Object twcWeather = fetchTwcWeatherBlocking(cl, coordKey, lat, lon, targetUnits, true);
         if (twcWeather == null) {
             return;
         }
-
+        TWC_CACHE.put(coordKey, new CacheEntry(twcWeather, SystemClock.elapsedRealtime()));
         mergeIntoChinaWeather(cnWeather, twcWeather);
     }
 
-    private static boolean isInCooldown(
-            ConcurrentHashMap<String, Long> map, String key, long now) {
-        Long until = map.get(key);
-        if (until == null) {
-            return false;
-        }
-        if (now < until) {
-            return true;
-        }
-        map.remove(key, until);
-        return false;
-    }
-
-    private static CompletableFuture<Object> triggerBackgroundFetchIfNeeded(
+    private static Object fetchTwcWeatherBlocking(
             ClassLoader cl,
             String coordKey,
             double lat,
             double lon,
-            Object targetUnits) {
+            Object targetUnits,
+            boolean forceNew) {
         CompletableFuture<Object> created = new CompletableFuture<>();
         CompletableFuture<Object> existing = IN_FLIGHT.putIfAbsent(coordKey, created);
         CompletableFuture<Object> active = existing != null ? existing : created;
@@ -307,22 +313,11 @@ final class WeatherHybridHelper {
             HYBRID_EXECUTOR.execute(() -> {
                 try {
                     Object fetched = fetchTwcWeather(cl, lat, lon, targetUnits);
-                    if (fetched != null) {
-                        TWC_CACHE.put(
-                                coordKey,
-                                new CacheEntry(fetched, SystemClock.elapsedRealtime()));
-                        FETCH_COOLDOWN_UNTIL.remove(coordKey);
-                    } else {
-                        FETCH_COOLDOWN_UNTIL.put(
-                                coordKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
-                        if (LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
-                            HookEntry.logE("WeatherHybridHelper: TWC fetch returned null", null);
-                        }
+                    if (fetched == null && LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
+                        HookEntry.logE("WeatherHybridHelper: TWC fetch returned null", null);
                     }
                     created.complete(fetched);
                 } catch (Throwable t) {
-                    FETCH_COOLDOWN_UNTIL.put(
-                            coordKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
                     if (LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
                         HookEntry.logE("WeatherHybridHelper: TWC fetch failed", t);
                     }
@@ -333,15 +328,12 @@ final class WeatherHybridHelper {
             });
         }
 
-        return active;
-    }
-
-    private static Object awaitForegroundQuietly(CompletableFuture<Object> active) {
         try {
-            return active.get(TWC_FG_WAIT_SEC, TimeUnit.SECONDS);
-        } catch (TimeoutException ignored) {
-            // Do not cancel the background fetch; it keeps running up to TWC_BG_TIMEOUT_SEC
-            // and populates TWC_CACHE for subsequent refreshes.
+            return active.get(TWC_TIMEOUT_SEC, TimeUnit.SECONDS);
+        } catch (TimeoutException t) {
+            if (LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC fetch timed out after " + TWC_TIMEOUT_SEC + "s", t);
+            }
             return null;
         } catch (Throwable t) {
             if (LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
@@ -374,7 +366,7 @@ final class WeatherHybridHelper {
             if (flow == null) {
                 return null;
             }
-            container = collectFlowFirst(cl, flow, TWC_BG_TIMEOUT_SEC);
+            container = collectFlowFirst(cl, flow, TWC_TIMEOUT_SEC);
         } finally {
             setInTwcFetch(false);
         }
@@ -783,9 +775,6 @@ final class WeatherHybridHelper {
             if (cityName.isEmpty()) {
                 return null;
             }
-            if (isInCooldown(SEARCH_COOLDOWN_UNTIL, cityCacheKey, SystemClock.elapsedRealtime())) {
-                return null;
-            }
 
             Class<?> searchApiCls = XposedHelpers.findClass(TWC_SEARCH_API_CLASS, cl);
             Object searchApi = XposedHelpers.getStaticObjectField(searchApiCls, "INSTANCE");
@@ -798,8 +787,6 @@ final class WeatherHybridHelper {
                 results = runTwcSearch(cl, searchApi, cityName);
             }
             if (results == null || results.isEmpty()) {
-                SEARCH_COOLDOWN_UNTIL.put(
-                        cityCacheKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
                 return null;
             }
 
@@ -824,27 +811,18 @@ final class WeatherHybridHelper {
                 best = results.get(0);
             }
             if (best == null) {
-                SEARCH_COOLDOWN_UNTIL.put(
-                        cityCacheKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
                 return null;
             }
 
             double lat = parseDoubleOrNaN(XposedHelpers.callMethod(best, "getLatitude"));
             double lon = parseDoubleOrNaN(XposedHelpers.callMethod(best, "getLongitude"));
             if (Double.isNaN(lat) || Double.isNaN(lon) || (lat == 0.0 && lon == 0.0)) {
-                SEARCH_COOLDOWN_UNTIL.put(
-                        cityCacheKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
                 return null;
             }
             double[] resolved = new double[]{lat, lon};
             CITY_COORD_CACHE.put(cityCacheKey, resolved);
-            SEARCH_COOLDOWN_UNTIL.remove(cityCacheKey);
             return resolved;
         } catch (Throwable t) {
-            if (cityCacheKey != null && !cityCacheKey.isEmpty()) {
-                SEARCH_COOLDOWN_UNTIL.put(
-                        cityCacheKey, SystemClock.elapsedRealtime() + FAIL_COOLDOWN_MS);
-            }
             if (LOGGED_MERGE_ERROR.compareAndSet(false, true)) {
                 HookEntry.logE("WeatherHybridHelper: resolveCoordsViaTwcSearch failed", t);
             }
