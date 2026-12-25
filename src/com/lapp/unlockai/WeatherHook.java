@@ -15,6 +15,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.reflect.Method;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -58,6 +59,22 @@ public final class WeatherHook {
             "com.samsung.android.weather.data.source.local.profile.ProfileConfiguratorImpl";
     private static final String SETTINGS_LOCAL_DATA_SOURCE_IMPL_CLASS =
             "com.samsung.android.weather.data.source.local.setting.SettingsLocalDataSourceImpl";
+    private static final String CONVERT_REMOTE_WEATHER_CLASS =
+            "com.samsung.android.weather.data.repo.weather.converter.remote.ConvertRemoteWeather";
+    private static final String CONVERT_TO_WEATHER_ENTITY_CLASS =
+            "com.samsung.android.weather.data.repo.weather.converter.local.ConvertToWeatherEntity";
+    private static final String WEATHER_CLASS =
+            "com.samsung.android.weather.domain.entity.weather.Weather";
+    private static final String WEATHER_UNITS_CLASS =
+            "com.samsung.android.weather.api.unit.WeatherUnits";
+    private static final String FORECAST_PROVIDER_PARAMS_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProviderParams";
+    private static final String NETWORK_SERVICE_INJECTOR_CLASS =
+            "com.samsung.android.weather.networkapi.di.NetworkServiceInjector";
+    private static final String WEATHER_RETROFIT_SERVICE_CLASS =
+            "com.samsung.android.weather.networkapi.network.retrofit.WeatherRetrofitService";
+    private static final String TWC_AUTH_INTERCEPTOR_CLASS =
+            "com.samsung.android.weather.networkapi.network.retrofit.twc.TwcAuthInterceptor";
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object REFRESH_LOCK = new Object();
@@ -108,6 +125,7 @@ public final class WeatherHook {
         hookWeatherPolicyManagerImpl(cl);
         hookProfileConfiguratorImpl(cl);
         hookSettingsLocalDataSourceImpl(cl);
+        hookHybridDataEnrichment(cl);
     }
 
     private static void hookApplicationLifecycle() {
@@ -988,6 +1006,189 @@ public final class WeatherHook {
 
         if (!hookedAny) {
             HOOKED_DEVICE_SERVICE.set(false);
+        }
+    }
+
+    private static void hookHybridDataEnrichment(ClassLoader cl) {
+        try {
+            Class<?> convertRemoteWeatherCls = XposedHelpers.findClass(
+                    CONVERT_REMOTE_WEATHER_CLASS, cl);
+            XposedBridge.hookAllConstructors(
+                    convertRemoteWeatherCls,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherHybridHelper.setConvertRemoteWeather(param.thisObject);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook ConvertRemoteWeather constructors failed", t);
+        }
+
+        try {
+            Class<?> convertToEntityCls = XposedHelpers.findClass(
+                    CONVERT_TO_WEATHER_ENTITY_CLASS, cl);
+            Class<?> weatherCls = XposedHelpers.findClass(WEATHER_CLASS, cl);
+            Class<?> weatherUnitsCls = XposedHelpers.findClass(WEATHER_UNITS_CLASS, cl);
+            XposedHelpers.findAndHookMethod(
+                    convertToEntityCls,
+                    "invoke",
+                    weatherCls,
+                    weatherUnitsCls,
+                    weatherUnitsCls,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableChinaHybridCards()
+                                    || param.args == null
+                                    || param.args.length < 3) {
+                                return;
+                            }
+                            Object units = param.args[1] != null ? param.args[1] : param.args[2];
+                            WeatherHybridHelper.enrichChinaWeatherIfNeeded(
+                                    cl, param.args[0], units);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook ConvertToWeatherEntity.invoke failed", t);
+        }
+
+        try {
+            Class<?> paramsCls = XposedHelpers.findClass(FORECAST_PROVIDER_PARAMS_CLASS, cl);
+            XposedBridge.hookAllConstructors(
+                    paramsCls,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherHybridHelper.captureTwcCredentials(param.thisObject);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook ForecastProviderParams constructors failed", t);
+        }
+
+        try {
+            Class<?> retrofitCls = XposedHelpers.findClass(WEATHER_RETROFIT_SERVICE_CLASS, cl);
+            XposedBridge.hookAllMethods(
+                    retrofitCls,
+                    "getTwcRetrofitService",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableChinaHybridCards()) {
+                                return;
+                            }
+                            WeatherHybridHelper.captureTwcBaseUrlIfNeeded(cl, sAppContext);
+                            WeatherHybridHelper.setInTwcBaseUrl(true);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherHybridHelper.setInTwcBaseUrl(false);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "WeatherHook: hook WeatherRetrofitService.getTwcRetrofitService failed", t);
+        }
+
+        try {
+            Class<?> authCls = XposedHelpers.findClass(TWC_AUTH_INTERCEPTOR_CLASS, cl);
+            XposedBridge.hookAllMethods(
+                    authCls,
+                    "intercept",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableChinaHybridCards()) {
+                                return;
+                            }
+                            WeatherHybridHelper.setInTwcAuth(true);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherHybridHelper.setInTwcAuth(false);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook TwcAuthInterceptor.intercept failed", t);
+        }
+
+        try {
+            Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
+            for (Method m : injectorCls.getDeclaredMethods()) {
+                if (m.getParameterCount() != 0) {
+                    continue;
+                }
+                String name = m.getName();
+                if (name.startsWith("getApiBaseUrl")) {
+                    XposedBridge.hookAllMethods(
+                            injectorCls,
+                            name,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    if (!WeatherHybridHelper.isInTwcBaseUrl()) {
+                                        return;
+                                    }
+                                    String baseUrl = WeatherHybridHelper.getTwcBaseUrl();
+                                    if (baseUrl != null && !baseUrl.isEmpty()) {
+                                        param.setResult(baseUrl);
+                                    }
+                                }
+                            });
+                } else if (name.startsWith("getApiKey")) {
+                    XposedBridge.hookAllMethods(
+                            injectorCls,
+                            name,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    if (!WeatherHybridHelper.isInTwcAuth()
+                                            && !WeatherHybridHelper.isInTwcFetch()) {
+                                        return;
+                                    }
+                                    String apiKey = WeatherHybridHelper.getTwcApiKey();
+                                    if (apiKey != null && !apiKey.isEmpty()) {
+                                        param.setResult(apiKey);
+                                    }
+                                }
+                            });
+                } else if (name.startsWith("getPartnerCode")) {
+                    XposedBridge.hookAllMethods(
+                            injectorCls,
+                            name,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    if (!WeatherHybridHelper.isInTwcAuth()
+                                            && !WeatherHybridHelper.isInTwcFetch()) {
+                                        return;
+                                    }
+                                    String partner = WeatherHybridHelper.getTwcPartnerCode();
+                                    if (partner != null && !partner.isEmpty()) {
+                                        param.setResult(partner);
+                                    }
+                                }
+                            });
+                } else if (name.startsWith("getCountryCode")) {
+                    XposedBridge.hookAllMethods(
+                            injectorCls,
+                            name,
+                            new XC_MethodHook() {
+                                @Override
+                                protected void beforeHookedMethod(MethodHookParam param) {
+                                    if (!WeatherHybridHelper.isInTwcFetch()) {
+                                        return;
+                                    }
+                                    param.setResult("HK");
+                                }
+                            });
+                }
+            }
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook NetworkServiceInjector getters failed", t);
         }
     }
 }
