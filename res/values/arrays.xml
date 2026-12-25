@@ -10,5 +10,6 @@
         <item>com.sec.android.daemonapp</item>
         <item>com.samsung.android.app.dressroom</item>
         <item>com.samsung.android.wallpaper.live</item>
+        <item>com.sec.android.mimage.photoretouching</item>
     </string-array>
 </resources>

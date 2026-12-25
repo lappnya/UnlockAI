@@ -82,6 +82,11 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     || "com.samsung.android.wallpaper.live".equals(pkg)) {
                 logI("handleLoadPackage: " + pkg + " (process=" + lpparam.processName + ")");
                 WeatherWallpaperHook.init(lpparam);
+            } else if ("com.sec.android.mimage.photoretouching".equals(pkg)) {
+                if ("com.sec.android.mimage.photoretouching".equals(lpparam.processName)) {
+                    logI("handleLoadPackage: photoretouching (process=" + lpparam.processName + ")");
+                    NiceGalleryHook.init(lpparam);
+                }
             }
         } catch (Throwable t) {
             logE("handleLoadPackage failed for " + pkg, t);
