@@ -44,6 +44,7 @@ public final class SBrowserHook {
     private static volatile boolean sObserverRegistered = false;
     private static volatile long sLastRefreshElapsedMs = 0L;
     private static volatile long sLastAttemptElapsedMs = 0L;
+    private static volatile SBrowserDexResolver.Anchors sFallbackAnchors;
 
     private SBrowserHook() {
     }
@@ -58,8 +59,24 @@ public final class SBrowserHook {
         }
 
         hookApplicationLifecycle();
-        hookWebAgentAiVersion(lpparam.classLoader);
-        hookCountryExclusion(lpparam.classLoader);
+        hookWebAgentAiVersion(lpparam);
+        hookCountryExclusion(lpparam);
+    }
+
+    private static SBrowserDexResolver.Anchors getFallbackAnchors(
+            XC_LoadPackage.LoadPackageParam lpparam) {
+        SBrowserDexResolver.Anchors cached = sFallbackAnchors;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (REFRESH_LOCK) {
+            if (sFallbackAnchors == null) {
+                sFallbackAnchors = SBrowserDexResolver.resolve(lpparam);
+                HookEntry.logI("SBrowserHook: fallback DEX anchors resolved: "
+                        + sFallbackAnchors.summary());
+            }
+            return sFallbackAnchors;
+        }
     }
 
     private static void hookApplicationLifecycle() {
@@ -81,69 +98,116 @@ public final class SBrowserHook {
         }
     }
 
-    private static void hookWebAgentAiVersion(ClassLoader cl) {
-        try {
-            XposedHelpers.findAndHookMethod(
-                    "com.sec.android.app.sbrowser.common.artificial_intelligence.WebAgentFeatureUtils",
-                    cl,
-                    "getWebAgentAiVersion",
-                    Context.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            Context argCtx =
-                                    (param.args != null && param.args.length > 0 && param.args[0] instanceof Context)
-                                            ? (Context) param.args[0]
-                                            : null;
-                            if (!shouldUnlockAskAi(argCtx)) {
-                                return;
-                            }
-                            Object result = param.getResult();
-                            if (result instanceof Integer) {
-                                int orig = (Integer) result;
-                                if (orig > UNLOCK_AI_VERSION || orig <= 0) {
-                                    param.setResult(UNLOCK_AI_VERSION);
-                                    if (LOGGED_VERSION_BYPASS.compareAndSet(false, true)) {
-                                        HookEntry.logI(
-                                                "SBrowserHook: getWebAgentAiVersion overridden ("
-                                                        + orig
-                                                        + " -> "
-                                                        + UNLOCK_AI_VERSION
-                                                        + ")");
-                                    }
-                                }
-                            }
+    private static void hookWebAgentAiVersion(XC_LoadPackage.LoadPackageParam lpparam) {
+        XC_MethodHook versionHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                Context argCtx =
+                        (param.args != null && param.args.length > 0 && param.args[0] instanceof Context)
+                                ? (Context) param.args[0]
+                                : null;
+                if (!shouldUnlockAskAi(argCtx)) {
+                    return;
+                }
+                Object result = param.getResult();
+                if (result instanceof Integer) {
+                    int orig = (Integer) result;
+                    if (orig > UNLOCK_AI_VERSION || orig <= 0) {
+                        param.setResult(UNLOCK_AI_VERSION);
+                        if (LOGGED_VERSION_BYPASS.compareAndSet(false, true)) {
+                            HookEntry.logI(
+                                    "SBrowserHook: getWebAgentAiVersion overridden ("
+                                            + orig
+                                            + " -> "
+                                            + UNLOCK_AI_VERSION
+                                            + ")");
                         }
-                    });
+                    }
+                }
+            }
+        };
+        try {
+            Class<?> fixedCls = XposedHelpers.findClassIfExists(
+                    "com.sec.android.app.sbrowser.common.artificial_intelligence.WebAgentFeatureUtils",
+                    lpparam.classLoader);
+            if (fixedCls != null) {
+                fixedCls.getDeclaredMethod("getWebAgentAiVersion", Context.class);
+                XposedHelpers.findAndHookMethod(
+                        fixedCls,
+                        "getWebAgentAiVersion",
+                        Context.class,
+                        versionHook);
+                return;
+            }
+        } catch (NoSuchMethodException ignored) {
         } catch (Throwable t) {
             HookEntry.logE("SBrowserHook: hookWebAgentAiVersion failed", t);
+            return;
+        }
+        try {
+            SBrowserDexResolver.Anchors anchors = getFallbackAnchors(lpparam);
+            if (!anchors.hasWebAgentVersion()) {
+                HookEntry.logE("SBrowserHook: webAgentAiVersion fallback anchor not found", null);
+                return;
+            }
+            XposedHelpers.findAndHookMethod(
+                    anchors.webAgentVersionClass,
+                    lpparam.classLoader,
+                    anchors.webAgentVersionMethod,
+                    Context.class,
+                    versionHook);
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hookWebAgentAiVersion fallback failed", t);
         }
     }
 
-    private static void hookCountryExclusion(ClassLoader cl) {
+    private static void hookCountryExclusion(XC_LoadPackage.LoadPackageParam lpparam) {
+        XC_MethodHook countryHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                if (!shouldBypassCountryExclusion()) {
+                    return;
+                }
+                Object result = param.getResult();
+                if (Boolean.TRUE.equals(result)) {
+                    param.setResult(Boolean.FALSE);
+                    if (LOGGED_COUNTRY_BYPASS.compareAndSet(false, true)) {
+                        HookEntry.logI(
+                                "SBrowserHook: shouldExcludeAIEngine overridden (true -> false)");
+                    }
+                }
+            }
+        };
         try {
-            XposedHelpers.findAndHookMethod(
+            Class<?> fixedCls = XposedHelpers.findClassIfExists(
                     "com.sec.android.app.sbrowser.common.device.CountryUtil",
-                    cl,
-                    "shouldExcludeAIEngine",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (!shouldBypassCountryExclusion()) {
-                                return;
-                            }
-                            Object result = param.getResult();
-                            if (Boolean.TRUE.equals(result)) {
-                                param.setResult(Boolean.FALSE);
-                                if (LOGGED_COUNTRY_BYPASS.compareAndSet(false, true)) {
-                                    HookEntry.logI(
-                                            "SBrowserHook: shouldExcludeAIEngine overridden (true -> false)");
-                                }
-                            }
-                        }
-                    });
+                    lpparam.classLoader);
+            if (fixedCls != null) {
+                fixedCls.getDeclaredMethod("shouldExcludeAIEngine");
+                XposedHelpers.findAndHookMethod(
+                        fixedCls,
+                        "shouldExcludeAIEngine",
+                        countryHook);
+                return;
+            }
+        } catch (NoSuchMethodException ignored) {
         } catch (Throwable t) {
             HookEntry.logE("SBrowserHook: hookCountryExclusion failed", t);
+            return;
+        }
+        try {
+            SBrowserDexResolver.Anchors anchors = getFallbackAnchors(lpparam);
+            if (!anchors.hasCountryExclude()) {
+                HookEntry.logE("SBrowserHook: countryExclude fallback anchor not found", null);
+                return;
+            }
+            XposedHelpers.findAndHookMethod(
+                    anchors.countryExcludeClass,
+                    lpparam.classLoader,
+                    anchors.countryExcludeMethod,
+                    countryHook);
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hookCountryExclusion fallback failed", t);
         }
     }
 
