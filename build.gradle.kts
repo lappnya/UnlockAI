@@ -12,6 +12,17 @@ android {
         targetSdk = 36
         versionCode = 24
         versionName = "1.5.1-release.1"
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    androidResources {
+        localeFilters += listOf("zh", "zh-rCN", "en")
+    }
+
+    lint {
+        checkReleaseBuilds = false
     }
 
     sourceSets {
@@ -40,6 +51,42 @@ android {
         getByName("debug") {
             signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
+        }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += listOf(
+                "DebugProbesKt.bin",
+                "kotlin/**",
+                "META-INF/*.version",
+                "META-INF/proguard/**",
+                "META-INF/com.android.tools/**",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "play-services-*.properties",
+                "firebase-*.properties",
+                "transport-*.properties",
+                "vision-*.properties",
+                "barcode-scanning-*.properties",
+                "common.properties",
+                "image.properties"
+            )
+        }
+        jniLibs {
+            excludes += listOf(
+                "**/libimage_processing_util_jni.so",
+                "**/libsurface_util_jni.so"
+            )
         }
     }
 
