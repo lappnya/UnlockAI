@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前版本：`1.4.0-rc.1` | 开源协议：[GPL-3.0](LICENSE) | 作者：[lappnya](https://github.com/lappnya)
+> 当前版本：`1.5.0-beta.1` | 开源协议：[GPL-3.0](LICENSE) | 作者：[lappnya](https://github.com/lappnya)
 
 ---
 
@@ -15,7 +15,7 @@
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
 | **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
-| **WeatherGo** | 三星天气换源与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换，并恢复国际版完整卡片（雷达图、活动预测、花粉指数等）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
+| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，后台异步按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（15 分钟新鲜 / 6 小时兜底 / 冷启前台 5 秒与后台 60 秒 / 3 分钟失败冷却）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
 
 ---
 
@@ -145,18 +145,25 @@ flowchart LR
 flowchart LR
     WG["WeatherGo 天气与壁纸模块"]
 
-    WG --> W1["com.sec.android.daemonapp · WeatherHook"]
-    W1 --> W1a["生命周期与缓存: 前置读私有配置缓存, 缺失时 250ms 限时后台拉取, 监听 /weathergo"]
-    W1 --> W1b["5 家数据源切换: SettingsLocalDataSourceImpl 与 ForecastProviderManagerImpl (TWC / KOR / JPN_V4 / HUA / BW)"]
-    W1 --> W1c["国际/港版完整卡片 (非国行源且开关开启): SepDeviceService (HK / TGY) 与 ProfileConfiguratorImpl"]
-    W1 --> W1d["WeatherRegion / WeatherRegionProviderImpl 全局非 CN, 拦截 supportRemoteCpConfig 防远程切回 BW"]
-    W1 --> W1e["选国行源或关闭完整卡片时自动恢复原生国行地区判定"]
+    WG --> W1["com.sec.android.daemonapp · WeatherHook (配置、换源与海外区域)"]
+    W1 --> W1a["生命周期与缓存: Application.onCreate 前置读私有缓存, 缺失 250ms 限时后台拉取, 监听 /weathergo (5m TTL 异步刷新)"]
+    W1 --> W1b["5 家数据源锁定: SettingsLocalDataSourceImpl / ForecastProviderManagerImpl / WeatherRegion.getActiveCp / ProfileConfiguratorImpl.homeCpType"]
+    W1 --> W1c["拦截远端覆盖: WeatherPolicyManagerImpl.supportRemoteCpConfig 返回 false 防云端强切回 BW"]
+    W1 --> W1d["海外完整卡片 (非国行源 + 完整卡片): SepDeviceService (HK / TGY)、ProfileConfiguratorImpl 与 WeatherRegionProviderImpl 全局非 CN"]
 
-    WG --> W2["dressroom 与 wallpaper.live · WeatherWallpaperHook (实验性)"]
-    W2 --> W2a["双开总开关与实验开关时生效; 监听 /weathergo 与独立私有配置缓存"]
-    W2 --> W2b["两进程 SemFloatingFeature.getString 为 WALLPAPER_STYLE 追加 ,GENWEATHER"]
-    W2 --> W2c["DressRoomDexResolver: DEX 锚点定位混淆方法 (无盲猜短名兜底)"]
-    W2 --> W2d["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过模型下载弹窗 (不支持 AI 照片重绘)"]
+    WG --> W2["com.sec.android.daemonapp · WeatherHook + WeatherHybridHelper (国行混搭四卡)"]
+    W2 --> W2a["策略放行 (国行源 + 完整卡片): WeatherPolicyManagerImpl 的 supportLifeStyle / supportRadar / supportPollen / supportInsightCard 返回 true"]
+    W2 --> W2b["凭据与转换器捕获: ForecastProviderParams 构造器 (twcApiKey/twcPartnerCode) 与 ConvertRemoteWeather 构造器"]
+    W2 --> W2c["入库前补全入口: ConvertToWeatherEntity.invoke 后台触发 enrichChinaWeatherIfNeeded; 缺坐标则 TwcSearchApi.getSearch (5s) 兜底并缓存"]
+    W2 --> W2d["线程隔离 TWC 身份: getTwcRetrofitService / TwcAuthInterceptor.intercept / IN_TWC_FETCH 配合 HookEntry.hookExactMethod 精准挂载 NetworkServiceInjector (getApiBaseUrl/Key/PartnerCode/CountryCode=HK)"]
+    W2 --> W2e["异步缓存与协程安全: 3 线程固定池, 15m 新鲜 / 6h 兜底 + 冷启前台 5s / 后台 60s + 3m 失败冷却; 校验 COROUTINE_SUSPENDED 防同步返回死等"]
+    W2 --> W2f["四卡合并入库: 雷达补 apiKey 并按 radarType 去重; 花粉双写 pollenIndex 与 indexList (66/67/68); TWC 活动预测替换国行; 洞察按 insightType 去重并重排 order"]
+
+    WG --> W3["dressroom 与 wallpaper.live · WeatherWallpaperHook (实验性)"]
+    W3 --> W3a["双开总开关与实验开关时生效; 监听 /weathergo 与独立私有配置缓存"]
+    W3 --> W3b["两进程 SemFloatingFeature.getString 为 WALLPAPER_STYLE 追加 ,GENWEATHER"]
+    W3 --> W3c["DressRoomDexResolver: DEX 锚点定位混淆方法 (无盲猜短名兜底)"]
+    W3 --> W3d["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过模型下载弹窗 (不支持 AI 照片重绘)"]
 ```
 
 ---
