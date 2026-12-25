@@ -24,6 +24,7 @@ keystore.properties
 HANDOFF.md
 *_Hook_Report.md
 releases/
+research/
 
 # Logs & temporary files
 *.log
