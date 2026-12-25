@@ -413,6 +413,9 @@ private fun handleModuleClick(ctx: android.content.Context, module: UnlockModule
         ModuleId.WEATHERGO -> {
             ctx.startActivity(Intent(ctx, WeatherGoSettingsActivity::class.java))
         }
+        ModuleId.NICEGALLERY -> {
+            ctx.startActivity(Intent(ctx, NiceGallerySettingsActivity::class.java))
+        }
         ModuleId.GOODNUDGE -> {
             Toast.makeText(
                 ctx,

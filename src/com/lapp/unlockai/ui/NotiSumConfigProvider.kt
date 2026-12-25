@@ -66,6 +66,14 @@ class NotiSumConfigProvider : ContentProvider() {
                 }
             }
 
+            METHOD_GET_NICEGALLERY_CONFIG -> {
+                val region = UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
+                Bundle().apply {
+                    putBoolean(KEY_ENABLED, UnlockAiPrefs.isNiceGalleryEnabled(ctx))
+                    putString(KEY_NICEGALLERY_COUNTRY_ISO, region.code)
+                }
+            }
+
             METHOD_HEALTHIN_GENERATE -> handleHealthInGenerate(ctx, extras)
             METHOD_SUMMARIZE_REMOTE -> handleSummarizeRemote(ctx, extras)
             else -> super.call(method, arg, extras)
@@ -249,6 +257,11 @@ class NotiSumConfigProvider : ContentProvider() {
             ) {
                 return
             }
+            if (method == METHOD_GET_NICEGALLERY_CONFIG &&
+                pkgs.any { it in NICEGALLERY_ALLOWED_PACKAGES }
+            ) {
+                return
+            }
         }
         throw SecurityException("Unauthorized caller uid=$callingUid method=$method")
     }
@@ -259,10 +272,12 @@ class NotiSumConfigProvider : ContentProvider() {
         val HEALTHIN_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/healthin")
         val ASKAI_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/askai")
         val WEATHERGO_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/weathergo")
+        val NICEGALLERY_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/nicegallery")
         const val METHOD_GET_NOTISUM_CONFIG = "get_notisum_config"
         const val METHOD_GET_HEALTHIN_CONFIG = "get_healthin_config"
         const val METHOD_GET_ASKAI_CONFIG = "get_askai_config"
         const val METHOD_GET_WEATHERGO_CONFIG = "get_weathergo_config"
+        const val METHOD_GET_NICEGALLERY_CONFIG = "get_nicegallery_config"
         const val METHOD_HEALTHIN_GENERATE = "healthin_generate"
         const val METHOD_SUMMARIZE_REMOTE = "summarize_remote"
 
@@ -277,6 +292,7 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_WEATHERGO_SALES_CODE = "weathergo_sales_code"
         const val KEY_WEATHERGO_FULL_REGION = "weathergo_full_region"
         const val KEY_WEATHERGO_WALLPAPER_PROBE = "weathergo_wallpaper_probe"
+        const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"
         const val KEY_COOLDOWN_SEC = "cooldown_sec"
         const val KEY_SINGLE_MIN_CHARS = "single_min_chars"
@@ -317,6 +333,10 @@ class NotiSumConfigProvider : ContentProvider() {
             "com.sec.android.daemonapp",
             "com.samsung.android.app.dressroom",
             "com.samsung.android.wallpaper.live"
+        )
+
+        private val NICEGALLERY_ALLOWED_PACKAGES = setOf(
+            "com.sec.android.mimage.photoretouching"
         )
     }
 }

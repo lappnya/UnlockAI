@@ -229,6 +229,49 @@ enum class WeatherCpOption(
     }
 }
 
+enum class NiceGalleryRegionOption(
+    val code: String,
+    val label: String,
+    val description: String
+) {
+    US(
+        code = "US",
+        label = "美国（默认推荐）",
+        description = "强制指向美洲节点 scs-vision-use2.bixbyllm.com"
+    ),
+    GB(
+        code = "GB",
+        label = "英国",
+        description = "强制指向欧洲节点 scs-vision-euw1.bixbyllm.com"
+    ),
+    KR(
+        code = "KR",
+        label = "韩国",
+        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
+    ),
+    JP(
+        code = "JP",
+        label = "日本",
+        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
+    ),
+    SG(
+        code = "SG",
+        label = "新加坡",
+        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
+    ),
+    HK(
+        code = "HK",
+        label = "中国香港",
+        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
+    );
+
+    companion object {
+        fun fromCode(code: String?): NiceGalleryRegionOption {
+            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: US
+        }
+    }
+}
+
 object UnlockAiPrefs {
 
     private const val PREFS_NAME = "unlockai_prefs"
@@ -246,6 +289,7 @@ object UnlockAiPrefs {
     private const val KEY_WEATHERGO_CP_TYPE = "weathergo_cp_type"
     private const val KEY_WEATHERGO_FULL_REGION = "weathergo_full_region"
     private const val KEY_WEATHERGO_WALLPAPER_PROBE = "weathergo_wallpaper_probe"
+    private const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
     private const val KEY_CLOUD_PRIVACY_ACCEPTED = "cloud_privacy_accepted"
     private const val KEY_NOTISUM_MODEL_MODE = "notisum_model_mode"
     private const val KEY_NOTISUM_HYBRID_TIMEOUT_SEC = "notisum_hybrid_timeout_sec"
@@ -437,7 +481,7 @@ object UnlockAiPrefs {
     fun isModuleEnabled(context: Context, moduleId: ModuleId): Boolean {
         return when (moduleId) {
             ModuleId.NOTISUM -> isNotiSumEnabled(context)
-            ModuleId.HEALTHIN, ModuleId.ASKAI, ModuleId.WEATHERGO, ModuleId.GOODNUDGE -> {
+            ModuleId.HEALTHIN, ModuleId.ASKAI, ModuleId.WEATHERGO, ModuleId.NICEGALLERY, ModuleId.GOODNUDGE -> {
                 prefs(context).getBoolean("module_enabled_${moduleId.name.lowercase()}", false)
             }
         }
@@ -463,6 +507,12 @@ object UnlockAiPrefs {
                     .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
                     .apply()
                 notifyWeatherGoConfigChanged(context)
+            }
+            ModuleId.NICEGALLERY -> {
+                prefs(context).edit()
+                    .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
+                    .apply()
+                notifyNiceGalleryConfigChanged(context)
             }
             ModuleId.GOODNUDGE -> {
                 prefs(context).edit()
@@ -516,6 +566,21 @@ object UnlockAiPrefs {
     fun setWeatherGoWallpaperProbeEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_WEATHERGO_WALLPAPER_PROBE, enabled).apply()
         notifyWeatherGoConfigChanged(context)
+    }
+
+    fun isNiceGalleryEnabled(context: Context): Boolean {
+        return isModuleEnabled(context, ModuleId.NICEGALLERY)
+    }
+
+    fun getNiceGalleryRegionOption(context: Context): NiceGalleryRegionOption {
+        return NiceGalleryRegionOption.fromCode(
+            prefs(context).getString(KEY_NICEGALLERY_COUNTRY_ISO, NiceGalleryRegionOption.US.code)
+        )
+    }
+
+    fun setNiceGalleryRegionOption(context: Context, option: NiceGalleryRegionOption) {
+        prefs(context).edit().putString(KEY_NICEGALLERY_COUNTRY_ISO, option.code).apply()
+        notifyNiceGalleryConfigChanged(context)
     }
 
     fun isHealthInEnabled(context: Context): Boolean {
@@ -877,6 +942,16 @@ object UnlockAiPrefs {
         try {
             context.applicationContext.contentResolver.notifyChange(
                 NotiSumConfigProvider.WEATHERGO_CONFIG_URI,
+                null
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun notifyNiceGalleryConfigChanged(context: Context) {
+        try {
+            context.applicationContext.contentResolver.notifyChange(
+                NotiSumConfigProvider.NICEGALLERY_CONFIG_URI,
                 null
             )
         } catch (_: Throwable) {
