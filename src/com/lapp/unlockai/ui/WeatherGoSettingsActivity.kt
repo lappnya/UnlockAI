@@ -58,7 +58,7 @@ class WeatherGoPreferenceFragment : PreferenceFragmentCompat() {
 
         fullRegionPref = SwitchPreferenceCompat(ctx).apply {
             key = "weathergo_full_region"
-            title = "启用国际/港版完整卡片"
+            title = "启用完整卡片"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceChangeListener { _, newValue ->
@@ -177,9 +177,13 @@ class WeatherGoPreferenceFragment : PreferenceFragmentCompat() {
 
         fullRegionPref.isChecked = fullRegion
         fullRegionPref.summary = if (cpOption.isChinaProvider) {
-            "当前为国行数据源（${cpOption.code}），将保持国行区域策略（仅锁定所选数据源，防止远程覆盖）"
+            if (fullRegion) {
+                "保持国行主天气（${cpOption.code}），并混搭补齐 TWC 的活动预测、雷达地图、花粉指数与天气洞察"
+            } else {
+                "保持纯原生国行（${cpOption.code}），仅锁定所选数据源，防止远程覆盖"
+            }
         } else if (fullRegion) {
-            "同步模拟 ${cpOption.countryCode}/${cpOption.salesCode}，恢复活动预测、雷达图与花粉指数"
+            "同步模拟 ${cpOption.countryCode}/${cpOption.salesCode}，恢复活动预测、雷达地图、花粉指数与天气洞察"
         } else {
             "仅切换底层天气数据源，保留国行区域策略"
         }
