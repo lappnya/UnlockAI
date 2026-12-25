@@ -707,7 +707,31 @@ final class WeatherHybridHelper {
             return;
         }
         try {
-            Object imgObj = XposedHelpers.callMethod(radar, "getImage");
+            String getterName;
+            String setterName;
+            String fieldName;
+            Method getter = findZeroArgMethod(radar.getClass(), "getImage");
+            if (getter != null) {
+                getterName = "getImage";
+                setterName = "setImage";
+                fieldName = "image";
+            } else if ((getter = findZeroArgMethod(radar.getClass(), "getImageUrl")) != null) {
+                getterName = "getImageUrl";
+                setterName = "setImageUrl";
+                fieldName = "imageUrl";
+            } else {
+                Method nestedGetter = findZeroArgMethod(radar.getClass(), "getRadar");
+                if (nestedGetter != null) {
+                    nestedGetter.setAccessible(true);
+                    Object nested = nestedGetter.invoke(radar);
+                    if (nested != null && nested != radar) {
+                        ensureRadarImageApiKey(nested);
+                    }
+                }
+                return;
+            }
+            getter.setAccessible(true);
+            Object imgObj = getter.invoke(radar);
             if (!isNonEmptyString(imgObj)) {
                 return;
             }
@@ -728,15 +752,26 @@ final class WeatherHybridHelper {
             }
             if (!fixedImg.equals(img)) {
                 try {
-                    XposedHelpers.callMethod(radar, "setImage", fixedImg);
+                    XposedHelpers.callMethod(radar, setterName, fixedImg);
                 } catch (Throwable ignored) {
-                    XposedHelpers.setObjectField(radar, "image", fixedImg);
+                    XposedHelpers.setObjectField(radar, fieldName, fixedImg);
                 }
             }
         } catch (Throwable t) {
             if (LOGGED_RADAR_KEY_ERROR.compareAndSet(false, true)) {
                 HookEntry.logE("WeatherHybridHelper: ensureRadarImageApiKey failed", t);
             }
+        }
+    }
+
+    private static Method findZeroArgMethod(Class<?> cls, String name) {
+        if (cls == null || name == null) {
+            return null;
+        }
+        try {
+            return cls.getMethod(name);
+        } catch (NoSuchMethodException ignored) {
+            return null;
         }
     }
 

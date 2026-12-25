@@ -77,6 +77,8 @@ public final class WeatherHook {
             "com.samsung.android.weather.networkapi.network.retrofit.twc.TwcAuthInterceptor";
     private static final String REFRESH_WORKER_CLASS =
             "com.samsung.android.weather.sync.worker.RefreshWorker";
+    private static final String HUA_PROVIDER_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProvider$SamsungHuafengAccu";
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object REFRESH_LOCK = new Object();
@@ -95,6 +97,7 @@ public final class WeatherHook {
     private static final AtomicBoolean HOOKED_DEVICE_SERVICE = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_DEVICE_COUNTRY = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_DEVICE_SALES = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_HUA_BASE_URL_FIX = new AtomicBoolean(false);
 
     private static volatile Context sAppContext;
     private static volatile boolean sEnabled = false;
@@ -106,6 +109,7 @@ public final class WeatherHook {
     private static volatile boolean sObserverRegistered = false;
     private static volatile long sLastRefreshElapsedMs = 0L;
     private static volatile long sLastAttemptElapsedMs = 0L;
+    private static volatile String sHuaBaseUrl;
 
     private WeatherHook() {
     }
@@ -1138,6 +1142,32 @@ public final class WeatherHook {
                                         param.setResult(baseUrl);
                                     }
                                 }
+
+                                @Override
+                                protected void afterHookedMethod(MethodHookParam param) {
+                                    if (!isActive()
+                                            || !"HUA".equals(sTargetCp)
+                                            || WeatherHybridHelper.isInTwcBaseUrl()) {
+                                        return;
+                                    }
+                                    Object res = param.getResult();
+                                    if (!(res instanceof String)) {
+                                        return;
+                                    }
+                                    String url = ((String) res).trim();
+                                    String huaBase = resolveHuaBaseUrl(cl);
+                                    if (huaBase == null || huaBase.isEmpty()) {
+                                        return;
+                                    }
+                                    String normUrl = url.endsWith("/") ? url : (url + "/");
+                                    if (!huaBase.equals(normUrl)) {
+                                        param.setResult(huaBase);
+                                        if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
+                                            HookEntry.logI(
+                                                    "WeatherHook: restored HUA srcBaseUrl for getApiBaseUrl");
+                                        }
+                                    }
+                                }
                             });
                 } else if (name.startsWith("getApiKey")) {
                     HookEntry.hookExactMethod(
@@ -1222,6 +1252,53 @@ public final class WeatherHook {
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook RefreshWorker failed", t);
         }
+    }
+
+    private static String resolveHuaBaseUrl(ClassLoader cl) {
+        String cached = sHuaBaseUrl;
+        if (cached != null && !cached.isEmpty()) {
+            return cached;
+        }
+        if (cl == null) {
+            return null;
+        }
+        try {
+            Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
+            Object injector = XposedHelpers.getStaticObjectField(injectorCls, "INSTANCE");
+            if (injector == null) {
+                return null;
+            }
+            Context ctx = sAppContext;
+            if (ctx == null) {
+                try {
+                    Object appObj = XposedHelpers.getObjectField(injector, "application");
+                    if (appObj instanceof Context) {
+                        ctx = (Context) appObj;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (ctx == null) {
+                return null;
+            }
+            Class<?> huaProviderCls = XposedHelpers.findClass(HUA_PROVIDER_CLASS, cl);
+            Object huaProvider = XposedHelpers.getStaticObjectField(huaProviderCls, "INSTANCE");
+            Object baseUrlObj = XposedHelpers.callMethod(
+                    injector, "getBaseUrl", ctx, huaProvider);
+            if (baseUrlObj instanceof String) {
+                String trimmed = ((String) baseUrlObj).trim();
+                if (!trimmed.isEmpty()) {
+                    String normalized = trimmed.endsWith("/") ? trimmed : (trimmed + "/");
+                    sHuaBaseUrl = normalized;
+                    return normalized;
+                }
+            }
+        } catch (Throwable t) {
+            if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHook: resolveHuaBaseUrl failed", t);
+            }
+        }
+        return null;
     }
 
     private static boolean isManualRefreshWorker(Object worker) {

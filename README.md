@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.5.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.5.1-release.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---
@@ -16,7 +16,7 @@
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
 | **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
-| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，后台异步按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（15 分钟新鲜 / 6 小时兜底 / 冷启前台 5 秒与后台 60 秒 / 3 分钟失败冷却）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
+| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，超时或异常本次补全直接失败）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
 
 ---
 
@@ -77,8 +77,8 @@ flowchart LR
     SS4 --> SS4c["云端超时/失败自动切本地 1B 回退; 回调兼容 9.0 NotiSummaryStatus 枚举与 8.5 布尔值"]
 
     NS --> IV["IntelliVoiceServices · IntelliVoiceHook"]
-    IV --> IV1["AccessVerifier (优先 b): ThreadLocal 隔离鉴权, 仅放行本模块调用 FT_SUMMARIZER"]
-    IV --> IV2["SummarizationServiceBinder (优先 c1 / s1): ActionPoint 注入 __NOTI_SUMMARY__"]
+    IV --> IV1["AccessVerifier (按签名唯一匹配): ThreadLocal 隔离鉴权, 仅放行本模块调用 FT_SUMMARIZER"]
+    IV --> IV2["SummarizationServiceBinder (按精确签名 + DEX 锚点兜底): ActionPoint 注入 __NOTI_SUMMARY__"]
     IV --> IV3["未授权调用若伪造 __NOTI_PLAYGROUND__ 标记则主动剥离透传"]
 
     NS --> AC["AICoreCHN · AiCoreChnHook + DexResolver"]
@@ -135,7 +135,7 @@ flowchart LR
     A1 --> A1a["HookEntry 跳过 Chromium 渲染等子进程, 仅注入主进程"]
     A1 --> A1b["Application.onCreate 监听 /askai, 首次同步后 5 分钟 TTL 后台异步刷新"]
 
-    AA --> A2["核心解锁 Hook 点"]
+    AA --> A2["核心解锁 Hook 点 (含 SBrowserDexResolver 升级兜底)"]
     A2 --> A2a["总开关开启: WebAgentFeatureUtils.getWebAgentAiVersion(Context) 返回 1 (绕过 99999999 禁用阈值)"]
     A2 --> A2b["地区限制开关开启: CountryUtil.shouldExcludeAIEngine() 返回 false (跳过内置大陆排除名单)"]
 ```
@@ -155,10 +155,10 @@ flowchart LR
     WG --> W2["com.sec.android.daemonapp · WeatherHook + WeatherHybridHelper (国行混搭四卡)"]
     W2 --> W2a["策略放行 (国行源 + 完整卡片): WeatherPolicyManagerImpl 的 supportLifeStyle / supportRadar / supportPollen / supportInsightCard 返回 true"]
     W2 --> W2b["凭据与转换器捕获: ForecastProviderParams 构造器 (twcApiKey/twcPartnerCode) 与 ConvertRemoteWeather 构造器"]
-    W2 --> W2c["入库前补全入口: ConvertToWeatherEntity.invoke 后台触发 enrichChinaWeatherIfNeeded; 缺坐标则 TwcSearchApi.getSearch (5s) 兜底并缓存"]
-    W2 --> W2d["线程隔离 TWC 身份: getTwcRetrofitService / TwcAuthInterceptor.intercept / IN_TWC_FETCH 配合 HookEntry.hookExactMethod 精准挂载 NetworkServiceInjector (getApiBaseUrl/Key/PartnerCode/CountryCode=HK)"]
-    W2 --> W2e["异步缓存与协程安全: 3 线程固定池, 15m 新鲜 / 6h 兜底 + 冷启前台 5s / 后台 60s + 3m 失败冷却; 校验 COROUTINE_SUSPENDED 防同步返回死等"]
-    W2 --> W2f["四卡合并入库: 雷达补 apiKey 并按 radarType 去重; 花粉双写 pollenIndex 与 indexList (66/67/68); TWC 活动预测替换国行; 洞察按 insightType 去重并重排 order"]
+    W2 --> W2c["入库前补全入口: RefreshWorker 区分手动/后台; ConvertToWeatherEntity.invoke 触发补全, 缺坐标则 TwcSearchApi.getSearch (15s) 兜底并缓存"]
+    W2 --> W2d["线程隔离 TWC 身份: getTwcRetrofitService / TwcAuthInterceptor.intercept / IN_TWC_FETCH 配合 HookEntry.hookExactMethod 精准挂载 NetworkServiceInjector (getApiBaseUrl/Key/PartnerCode/CountryCode=HK); 非 TWC 且 HUA 下自动恢复真实 srcBaseUrl 防串味成 bwBaseUrl"]
+    W2 --> W2e["60s/15m 缓存机制: 3 线程固定池, 缓存保留 15m (温标隔离与容量上限); 手动刷新强制重拉覆盖缓存, 后台复用不覆盖; 超时直接失败不贴旧卡"]
+    W2 --> W2f["四卡合并入库: 雷达(含补充项)安全补 apiKey 并按 radarType 去重; 花粉双写 pollenIndex 与 indexList (66/67/68); 活动预测复制列表替换; 洞察浅拷贝隔离并重排 order"]
 
     WG --> W3["dressroom 与 wallpaper.live · WeatherWallpaperHook (实验性)"]
     W3 --> W3a["双开总开关与实验开关时生效; 监听 /weathergo 与独立私有配置缓存"]
@@ -200,15 +200,17 @@ gpr.key=YOUR_GITHUB_READ_PACKAGES_TOKEN
 
 ```powershell
 # Windows PowerShell（如系统默认 JDK 不是 17/21，请先设置 JAVA_HOME）
-.\gradlew.bat assembleDebug
+.\gradlew.bat assembleDebug    # 调试包
+.\gradlew.bat assembleRelease  # 正式瘦身包（开启 R8 代码与资源裁剪）
 ```
 
 ```bash
 # macOS / Linux
 ./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
-编译产物位于：`build/outputs/apk/debug/UnlockAI-debug.apk`。  
+调试包产物位于：`build/outputs/apk/debug/UnlockAI-debug.apk`；正式瘦身包产物位于：`build/outputs/apk/release/UnlockAI-release.apk`。  
 若根目录存在本地 `debug.keystore`，构建脚本会自动沿用它以保持覆盖安装签名一致；不存在时则自动使用 Android 默认调试签名。
 
 ---
