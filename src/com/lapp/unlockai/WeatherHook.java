@@ -1045,14 +1045,16 @@ public final class WeatherHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableChinaHybridCards()
-                                    || param.args == null
-                                    || param.args.length < 3) {
+                            if (param.args == null || param.args.length < 3) {
                                 return;
                             }
-                            Object units = param.args[1] != null ? param.args[1] : param.args[2];
-                            WeatherHybridHelper.enrichChinaWeatherIfNeeded(
-                                    cl, param.args[0], units);
+                            if (shouldEnableChinaHybridCards()) {
+                                Object units = param.args[1] != null ? param.args[1] : param.args[2];
+                                WeatherHybridHelper.enrichChinaWeatherIfNeeded(
+                                        cl, param.args[0], units);
+                            } else if (isActive() && "TWC".equals(sTargetCp)) {
+                                WeatherHybridHelper.tuneRadarPrecisionForWeather(param.args[0]);
+                            }
                         }
                     });
         } catch (Throwable t) {

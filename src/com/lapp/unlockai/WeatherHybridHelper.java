@@ -8,6 +8,8 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -37,6 +39,8 @@ final class WeatherHybridHelper {
     private static final long MANUAL_REFRESH_WINDOW_MS = 120L * 1000L;
     private static final int MAX_TWC_CACHE_ENTRIES = 32;
     private static final int MAX_CITY_COORD_CACHE_ENTRIES = 64;
+    private static final int[] RADAR_LOD_CANDIDATES = {9, 8, 7, 6};
+    private static final int MAX_RADAR_LOD_CACHE_ENTRIES = 16;
 
     private static final String TWC_WEATHER_API_CLASS =
             "com.samsung.android.weather.networkapi.api.api.twc.TwcWeatherAndLocationApi";
@@ -55,6 +59,10 @@ final class WeatherHybridHelper {
     private static final String DEFAULT_TWC_BASE_URL = "https://api.weather.com";
     private static final Pattern API_KEY_PARAM_PATTERN =
             Pattern.compile("([?&])apiKey=([^&]*)");
+    private static final Pattern LOD_PARAM_PATTERN =
+            Pattern.compile("([?&])lod=([^&]*)");
+    private static final Pattern PRODUCT_PARAM_PATTERN =
+            Pattern.compile("[?&]product=([^&]*)");
 
     private static final ExecutorService HYBRID_EXECUTOR = Executors.newFixedThreadPool(3);
     private static final ConcurrentHashMap<String, CacheEntry> TWC_CACHE =
@@ -62,6 +70,8 @@ final class WeatherHybridHelper {
     private static final ConcurrentHashMap<String, CoordEntry> CITY_COORD_CACHE =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, CompletableFuture<Object>> IN_FLIGHT =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Integer> RADAR_PRODUCT_LOD_CACHE =
             new ConcurrentHashMap<>();
 
     private static final AtomicBoolean LOGGED_MERGE_SUCCESS = new AtomicBoolean(false);
@@ -553,6 +563,7 @@ final class WeatherHybridHelper {
             Object radar = XposedHelpers.callMethod(twcWeather, "getRadar");
             if (radar != null) {
                 ensureRadarImageApiKey(radar);
+                tuneRadarImageUrl(radar);
                 XposedHelpers.callMethod(cnWeather, "setRadar", radar);
                 hasRadar = true;
                 mergedAny = true;
@@ -568,6 +579,7 @@ final class WeatherHybridHelper {
                     Integer rType = extractRadarType(supp);
                     if (rType == null || seenRadarTypes.add(rType)) {
                         ensureRadarImageApiKey(supp);
+                        tuneRadarImageUrl(supp);
                         dedupSupps.add(supp);
                     }
                 }
@@ -760,6 +772,157 @@ final class WeatherHybridHelper {
         } catch (Throwable t) {
             if (LOGGED_RADAR_KEY_ERROR.compareAndSet(false, true)) {
                 HookEntry.logE("WeatherHybridHelper: ensureRadarImageApiKey failed", t);
+            }
+        }
+    }
+
+    static void tuneRadarPrecisionForWeather(Object weather) {
+        if (weather == null) {
+            return;
+        }
+        try {
+            Object radar = XposedHelpers.callMethod(weather, "getRadar");
+            if (radar != null) {
+                tuneRadarImageUrl(radar);
+            }
+            Object supps = XposedHelpers.callMethod(weather, "getRadarSupplements");
+            if (supps instanceof List) {
+                for (Object supp : (List<?>) supps) {
+                    if (supp != null) {
+                        tuneRadarImageUrl(supp);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (LOGGED_RADAR_KEY_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: tuneRadarPrecisionForWeather failed", t);
+            }
+        }
+    }
+
+    private static void tuneRadarImageUrl(Object radar) {
+        if (radar == null || Looper.myLooper() == Looper.getMainLooper()) {
+            return;
+        }
+        try {
+            String setterName;
+            String fieldName;
+            Method getter = findZeroArgMethod(radar.getClass(), "getImage");
+            if (getter != null) {
+                setterName = "setImage";
+                fieldName = "image";
+            } else if ((getter = findZeroArgMethod(radar.getClass(), "getImageUrl")) != null) {
+                setterName = "setImageUrl";
+                fieldName = "imageUrl";
+            } else {
+                Method nestedGetter = findZeroArgMethod(radar.getClass(), "getRadar");
+                if (nestedGetter != null) {
+                    nestedGetter.setAccessible(true);
+                    Object nested = nestedGetter.invoke(radar);
+                    if (nested != null && nested != radar) {
+                        tuneRadarImageUrl(nested);
+                    }
+                }
+                return;
+            }
+            getter.setAccessible(true);
+            Object imgObj = getter.invoke(radar);
+            if (!isNonEmptyString(imgObj)) {
+                return;
+            }
+            String img = ((String) imgObj).trim();
+            String lower = img.toLowerCase(Locale.US);
+            if (!lower.contains("weather.com") || !lower.contains("/maps/dynamic")) {
+                return;
+            }
+
+            String productKey = extractProductKey(img);
+            Integer cachedLod = RADAR_PRODUCT_LOD_CACHE.get(productKey);
+            int bestLod;
+            if (cachedLod != null) {
+                bestLod = cachedLod;
+            } else {
+                bestLod = resolveBestRadarLod(img, productKey);
+            }
+            if (bestLod <= 0) {
+                return;
+            }
+
+            String tuned = buildRadarUrlWithLod(img, bestLod);
+            if (!tuned.equals(img)) {
+                try {
+                    XposedHelpers.callMethod(radar, setterName, tuned);
+                } catch (Throwable ignored) {
+                    XposedHelpers.setObjectField(radar, fieldName, tuned);
+                }
+            }
+        } catch (Throwable t) {
+            if (LOGGED_RADAR_KEY_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: tuneRadarImageUrl failed", t);
+            }
+        }
+    }
+
+    private static String extractProductKey(String url) {
+        Matcher m = PRODUCT_PARAM_PATTERN.matcher(url);
+        if (m.find()) {
+            String p = m.group(1);
+            if (p != null && !p.isEmpty()) {
+                return p.toLowerCase(Locale.US);
+            }
+        }
+        return "_default";
+    }
+
+    private static int resolveBestRadarLod(String img, String productKey) {
+        boolean sawNetworkError = false;
+        int bestLod = 0;
+        for (int lod : RADAR_LOD_CANDIDATES) {
+            int code = probeHttpStatus(buildRadarUrlWithLod(img, lod));
+            if (code == HttpURLConnection.HTTP_OK) {
+                bestLod = lod;
+                break;
+            }
+            if (code < 0) {
+                sawNetworkError = true;
+            }
+        }
+        if (bestLod > 0 || !sawNetworkError) {
+            if (RADAR_PRODUCT_LOD_CACHE.size() >= MAX_RADAR_LOD_CACHE_ENTRIES
+                    && !RADAR_PRODUCT_LOD_CACHE.containsKey(productKey)) {
+                RADAR_PRODUCT_LOD_CACHE.clear();
+            }
+            RADAR_PRODUCT_LOD_CACHE.put(productKey, bestLod);
+        }
+        return bestLod;
+    }
+
+    private static String buildRadarUrlWithLod(String baseImg, int lod) {
+        Matcher lodMatcher = LOD_PARAM_PATTERN.matcher(baseImg);
+        if (lodMatcher.find()) {
+            return lodMatcher.replaceFirst(
+                    Matcher.quoteReplacement(lodMatcher.group(1) + "lod=" + lod));
+        }
+        return baseImg + (baseImg.contains("?") ? "&" : "?") + "lod=" + lod;
+    }
+
+    private static int probeHttpStatus(String urlStr) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setInstanceFollowRedirects(true);
+            return conn.getResponseCode();
+        } catch (Throwable ignored) {
+            return -1;
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
