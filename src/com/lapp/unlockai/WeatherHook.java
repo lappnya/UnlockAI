@@ -878,7 +878,7 @@ public final class WeatherHook {
                                 WeatherHybridHelper.enrichChinaWeatherIfNeeded(
                                         cl, param.args[0], units);
                             } else if (snap.isActive() && "TWC".equals(snap.cpType)) {
-                                WeatherHybridHelper.tuneRadarPrecisionForWeather(param.args[0]);
+                                WeatherRadarTuner.tuneWeatherRadarsNonBlocking(param.args[0]);
                             }
                         }
                     });
@@ -897,19 +897,14 @@ public final class WeatherHook {
                             if (!WeatherGoConfig.getSnapshot().shouldEnableChinaHybrid()) {
                                 return;
                             }
-                            if (isManualRefreshWorker(param.thisObject)) {
-                                WeatherHybridHelper.markManualRefreshStarted();
-                            } else {
-                                WeatherHybridHelper.markBackgroundRefreshStarted();
-                            }
+                            WeatherHybridHelper.onRefreshWorkerStarted(
+                                    param.thisObject, isManualRefreshWorker(param.thisObject));
                         }
                     });
             XC_MethodHook endHook = new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    if (isManualRefreshWorker(param.thisObject)) {
-                        WeatherHybridHelper.markManualRefreshEnded();
-                    }
+                    WeatherHybridHelper.onRefreshWorkerEnded(param.thisObject);
                 }
             };
             XposedBridge.hookAllMethods(workerCls, "success", endHook);
