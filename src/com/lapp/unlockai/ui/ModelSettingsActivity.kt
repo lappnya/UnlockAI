@@ -53,6 +53,21 @@ class ModelSettingsPreferenceFragment : PreferenceFragmentCompat() {
     private lateinit var disableThinkingPref: SwitchPreferenceCompat
     private lateinit var testConnPref: Preference
     private var isTestingConnection = false
+    private var activeLoadingDialog: AlertDialog? = null
+
+    override fun onDestroyView() {
+        val dialog = activeLoadingDialog
+        activeLoadingDialog = null
+        if (dialog != null) {
+            try {
+                if (dialog.isShowing) {
+                    dialog.dismiss()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        super.onDestroyView()
+    }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
@@ -363,15 +378,20 @@ class ModelSettingsPreferenceFragment : PreferenceFragmentCompat() {
         testConnPref.summary = "正在发送 HTTPS 连接测试..."
 
         val cancelled = AtomicBoolean(false)
-        val loadingDialog = AlertDialog.Builder(ctx)
+        lateinit var loadingDialog: AlertDialog
+        loadingDialog = AlertDialog.Builder(ctx)
             .setTitle("正在测试连接")
             .setMessage("正在通过 ${protocol.label} 请求模型 $modelName …")
             .setCancelable(false)
             .setNegativeButton("取消") { _, _ ->
                 cancelled.set(true)
+                if (activeLoadingDialog === loadingDialog) {
+                    activeLoadingDialog = null
+                }
                 finishTestUiState()
             }
             .show()
+        activeLoadingDialog = loadingDialog
 
         val idleTimeoutMs = UnlockAiPrefs.getNotiSumHybridTimeoutSec(ctx) * 1000
         val disableThinking = UnlockAiPrefs.isNetworkDisableThinking(ctx)
@@ -385,9 +405,18 @@ class ModelSettingsPreferenceFragment : PreferenceFragmentCompat() {
                 disableThinking = disableThinking
             )
             activity?.runOnUiThread {
-                if (!isAdded) return@runOnUiThread
-                if (loadingDialog.isShowing) {
-                    loadingDialog.dismiss()
+                if (activeLoadingDialog === loadingDialog) {
+                    activeLoadingDialog = null
+                }
+                try {
+                    if (loadingDialog.isShowing) {
+                        loadingDialog.dismiss()
+                    }
+                } catch (_: Throwable) {
+                }
+                val act = activity
+                if (!isAdded || act == null || act.isFinishing || act.isDestroyed) {
+                    return@runOnUiThread
                 }
                 if (cancelled.get()) {
                     return@runOnUiThread
@@ -400,7 +429,7 @@ class ModelSettingsPreferenceFragment : PreferenceFragmentCompat() {
                     } else {
                         result.text
                     }
-                    AlertDialog.Builder(ctx)
+                    AlertDialog.Builder(act)
                         .setTitle("连接成功（${result.latencyMs} ms）")
                         .setMessage(
                             "协议：${protocol.label}\n" +
@@ -417,7 +446,7 @@ class ModelSettingsPreferenceFragment : PreferenceFragmentCompat() {
                     } else {
                         ""
                     }
-                    AlertDialog.Builder(ctx)
+                    AlertDialog.Builder(act)
                         .setTitle("连接失败（${result.latencyMs} ms）")
                         .setMessage(
                             "协议：${protocol.label}\n" +

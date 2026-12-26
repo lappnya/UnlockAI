@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.7.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.7.1-release.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---

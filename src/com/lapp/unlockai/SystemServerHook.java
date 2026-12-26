@@ -104,9 +104,43 @@ public final class SystemServerHook {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final ExecutorService REMOTE_SUMMARY_EXECUTOR =
             Executors.newFixedThreadPool(2);
+    private static final Object REMOTE_IN_FLIGHT_LOCK = new Object();
     private static final ConcurrentHashMap<String, Long> IN_FLIGHT_REMOTE_SEQ =
             new ConcurrentHashMap<>();
+    private static final java.util.HashMap<String, PendingRemoteRequest> PENDING_REMOTE_RESYNC =
+            new java.util.HashMap<>();
     private static final AtomicLong REMOTE_REQ_SEQ = new AtomicLong(0L);
+
+    private static final class PendingRemoteRequest {
+        final Object summaryMgr;
+        final String key;
+        final String dedupKey;
+        final String cloudConversation;
+        final Object nmsCallback;
+        final boolean allowLocalFallback;
+        final Object origThis;
+        final Object[] origArgs;
+        long seq;
+
+        PendingRemoteRequest(
+                Object summaryMgr,
+                String key,
+                String dedupKey,
+                String cloudConversation,
+                Object nmsCallback,
+                boolean allowLocalFallback,
+                Object origThis,
+                Object[] origArgs) {
+            this.summaryMgr = summaryMgr;
+            this.key = key;
+            this.dedupKey = dedupKey;
+            this.cloudConversation = cloudConversation;
+            this.nmsCallback = nmsCallback;
+            this.allowLocalFallback = allowLocalFallback;
+            this.origThis = origThis;
+            this.origArgs = origArgs;
+        }
+    }
 
     private static final String[] EXCLUDED_PKGS = new String[] {
             "android",
@@ -906,15 +940,47 @@ public final class SystemServerHook {
                                     return;
                                 }
                                 final String dedupKey = resolveRemoteDedupKey(key);
-                                final long reqSeq = REMOTE_REQ_SEQ.incrementAndGet();
-                                if (!dedupKey.isEmpty()
-                                        && IN_FLIGHT_REMOTE_SEQ.putIfAbsent(dedupKey, reqSeq) != null) {
-                                    param.setResult(null);
-                                    return;
-                                }
                                 final Object origThis = param.thisObject;
                                 final Object[] origArgs = param.args != null
                                         ? param.args.clone() : new Object[0];
+                                final long reqSeq;
+                                if (!dedupKey.isEmpty()) {
+                                    PendingRemoteRequest superseded = null;
+                                    synchronized (REMOTE_IN_FLIGHT_LOCK) {
+                                        if (IN_FLIGHT_REMOTE_SEQ.containsKey(dedupKey)) {
+                                            superseded = PENDING_REMOTE_RESYNC.put(
+                                                    dedupKey,
+                                                    new PendingRemoteRequest(
+                                                            summaryMgr,
+                                                            key,
+                                                            dedupKey,
+                                                            cloudConv,
+                                                            nmsCallback,
+                                                            allowLocalFallback,
+                                                            origThis,
+                                                            origArgs));
+                                            reqSeq = -1L;
+                                        } else {
+                                            reqSeq = REMOTE_REQ_SEQ.incrementAndGet();
+                                            IN_FLIGHT_REMOTE_SEQ.put(dedupKey, reqSeq);
+                                        }
+                                    }
+                                    if (reqSeq < 0L) {
+                                        if (superseded != null) {
+                                            try {
+                                                invokeNmsSummaryCallback(
+                                                        superseded.nmsCallback,
+                                                        false,
+                                                        "superseded_pending");
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                        param.setResult(null);
+                                        return;
+                                    }
+                                } else {
+                                    reqSeq = REMOTE_REQ_SEQ.incrementAndGet();
+                                }
                                 param.setResult(null);
                                 dispatchRemoteSummary(
                                         summaryMgr,
@@ -2564,19 +2630,29 @@ public final class SystemServerHook {
             return null;
         }
         trimToRecent(lines, CLOUD_MAX_GROUP_ITEMS);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < lines.size(); i++) {
+        List<String> selected = new ArrayList<>();
+        int totalChars = 0;
+        for (int i = lines.size() - 1; i >= 0; i--) {
             String line = lines.get(i);
             if (line == null || line.isEmpty()) {
                 continue;
             }
-            if (sb.length() + line.length() + 1 > CLOUD_MAX_TOTAL_CHARS && sb.length() > 0) {
+            int needed = selected.isEmpty() ? line.length() : line.length() + 1;
+            if (totalChars + needed > CLOUD_MAX_TOTAL_CHARS) {
+                if (selected.isEmpty()) {
+                    selected.add(line.substring(line.length() - CLOUD_MAX_TOTAL_CHARS));
+                }
                 break;
             }
+            selected.add(line);
+            totalChars += needed;
+        }
+        StringBuilder sb = new StringBuilder(totalChars);
+        for (int i = selected.size() - 1; i >= 0; i--) {
             if (sb.length() > 0) {
                 sb.append('\n');
             }
-            sb.append(line);
+            sb.append(selected.get(i));
         }
         return sb.toString();
     }
@@ -2823,7 +2899,32 @@ public final class SystemServerHook {
 
     private static void releaseInFlightRemote(String dedupKey, long reqSeq) {
         if (dedupKey != null && !dedupKey.isEmpty()) {
-            IN_FLIGHT_REMOTE_SEQ.remove(dedupKey, reqSeq);
+            synchronized (REMOTE_IN_FLIGHT_LOCK) {
+                Long current = IN_FLIGHT_REMOTE_SEQ.get(dedupKey);
+                if (current != null && current == reqSeq) {
+                    IN_FLIGHT_REMOTE_SEQ.remove(dedupKey);
+                }
+            }
+        }
+    }
+
+    private static PendingRemoteRequest takeNextPendingOrRelease(String dedupKey, long reqSeq) {
+        if (dedupKey == null || dedupKey.isEmpty()) {
+            return null;
+        }
+        synchronized (REMOTE_IN_FLIGHT_LOCK) {
+            Long current = IN_FLIGHT_REMOTE_SEQ.get(dedupKey);
+            if (current == null || current != reqSeq) {
+                return null;
+            }
+            PendingRemoteRequest next = PENDING_REMOTE_RESYNC.remove(dedupKey);
+            if (next != null) {
+                next.seq = REMOTE_REQ_SEQ.incrementAndGet();
+                IN_FLIGHT_REMOTE_SEQ.put(dedupKey, next.seq);
+                return next;
+            }
+            IN_FLIGHT_REMOTE_SEQ.remove(dedupKey);
+            return null;
         }
     }
 
@@ -2861,6 +2962,7 @@ public final class SystemServerHook {
                     String cleanSummary = "";
                     String error = "provider_returned_null";
                     long latencyMs = 0L;
+                    PendingRemoteRequest nextPending = null;
                     try {
                         Bundle res = requestRemoteSummary(ctx, cloudConversation, idleTimeoutMs);
                         ok = res != null && res.getBoolean("success", false);
@@ -2881,8 +2983,35 @@ public final class SystemServerHook {
                         ok = false;
                         error = "remote_exception";
                     } finally {
-                        releaseInFlightRemote(dedupKey, reqSeq);
+                        nextPending = takeNextPendingOrRelease(dedupKey, reqSeq);
                         releaseWakeLockQuietly(wakeLock);
+                    }
+
+                    if (nextPending != null) {
+                        try {
+                            invokeNmsSummaryCallback(nmsCallback, false, "superseded_by_newer");
+                        } catch (Throwable ignored) {
+                        }
+                        if (sNotiSumEnabled && isNotificationStillActive(nextPending.key)) {
+                            dispatchRemoteSummary(
+                                    nextPending.summaryMgr,
+                                    nextPending.key,
+                                    nextPending.dedupKey,
+                                    nextPending.seq,
+                                    nextPending.cloudConversation,
+                                    nextPending.nmsCallback,
+                                    nextPending.allowLocalFallback,
+                                    nextPending.origThis,
+                                    nextPending.origArgs);
+                        } else {
+                            releaseInFlightRemote(nextPending.dedupKey, nextPending.seq);
+                            try {
+                                invokeNmsSummaryCallback(
+                                        nextPending.nmsCallback, false, "stale_or_disabled");
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return;
                     }
 
                     if (!sNotiSumEnabled) {

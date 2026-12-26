@@ -72,6 +72,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     /** Whether these apps run this module, or null while unknown. */
     private var editorActive: Boolean? = null
     private var cloudCoreActive: Boolean? = null
+    private var scopeCheckSeq: Int = 0
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
@@ -201,21 +202,26 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             changed === overseasEditPref -> overseasEdit
             else -> false
         }
+        val seq = ++scopeCheckSeq
         val appCtx = ctx.applicationContext
         Thread {
             val editor = NiceGalleryLink.isEditorActive(appCtx)
             val cloudCore = if (globalStyles) NiceGalleryLink.isCloudCoreActive(appCtx) else null
             activity?.runOnUiThread {
-                val current = context ?: return@runOnUiThread
+                val act = activity
+                if (!isAdded || act == null || act.isFinishing || act.isDestroyed) {
+                    return@runOnUiThread
+                }
+                if (seq != scopeCheckSeq) return@runOnUiThread
                 editorActive = editor
                 cloudCoreActive = cloudCore
                 syncFromPrefs()
                 if (changed == null) return@runOnUiThread
                 val cloudCoreMissing = changed === globalStylesPref && cloudCore == false
                 if (turnedOn && (!editor || cloudCoreMissing)) {
-                    showScopeDialog(current, changed, !editor, cloudCoreMissing)
+                    showScopeDialog(act, changed, !editor, cloudCoreMissing)
                 } else {
-                    showReopenToast(current)
+                    showReopenToast(act)
                 }
             }
         }.start()
@@ -389,13 +395,17 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     }
 
     private fun MutableList<String>.addText(label: String, from: JSONObject, field: String) {
-        val value = from.optString(field)
+        if (from.isNull(field)) return
+        val value = from.optString(field, "").trim()
         if (value.isNotEmpty()) add("$label：$value")
     }
 
     private fun MutableList<String>.addSeconds(label: String, from: JSONObject, field: String) {
-        if (from.has(field)) {
-            add("$label：" + String.format(Locale.US, "%.2f 秒", from.optLong(field) / 1000.0))
+        if (!from.isNull(field)) {
+            val ms = from.optLong(field, -1L)
+            if (ms >= 0L) {
+                add("$label：" + String.format(Locale.US, "%.2f 秒", ms / 1000.0))
+            }
         }
     }
 

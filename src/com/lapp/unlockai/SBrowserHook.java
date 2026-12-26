@@ -7,12 +7,19 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -28,11 +35,14 @@ public final class SBrowserHook {
     private static final String KEY_BYPASS_COUNTRY = "askai_bypass_country";
 
     private static final int UNLOCK_AI_VERSION = 1;
+    private static final String CONFIG_CACHE_FILE = "unlockai_sbrowser_config.properties";
+    private static final long INIT_SYNC_TIMEOUT_MS = 250L;
     private static final long CONFIG_TTL_MS = 300_000L;
     private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object REFRESH_LOCK = new Object();
+    private static final Object CACHE_IO_LOCK = new Object();
     private static final AtomicBoolean LOGGED_VERSION_BYPASS = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_COUNTRY_BYPASS = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
@@ -86,7 +96,7 @@ public final class SBrowserHook {
                     "onCreate",
                     new XC_MethodHook() {
                         @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
+                        protected void beforeHookedMethod(MethodHookParam param) {
                             Object target = param.thisObject;
                             if (target instanceof Application) {
                                 ensureInitialized((Application) target);
@@ -217,9 +227,16 @@ public final class SBrowserHook {
             appCtx = ctx;
         }
         sAppContext = appCtx;
+        boolean loadedFromCache = loadLocalCache(appCtx);
         registerConfigObserverOnce(appCtx);
         final Context refreshCtx = appCtx;
-        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, true));
+        Future<?> initFuture = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, true));
+        if (!loadedFromCache && !sConfigLoaded) {
+            try {
+                initFuture.get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void registerConfigObserverOnce(Context ctx) {
@@ -262,13 +279,27 @@ public final class SBrowserHook {
         }
         long now = SystemClock.elapsedRealtime();
         if (!sConfigLoaded) {
-            if (now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS) {
-                refreshConfigSync(ctx, false);
+            boolean retryReady = sLastAttemptElapsedMs == 0L
+                    || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
+            if (retryReady) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    final Context refreshCtx = ctx;
+                    try {
+                        CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, false))
+                                .get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    refreshConfigSync(ctx, false);
+                }
             }
             return;
         }
-        if (now - sLastRefreshElapsedMs >= CONFIG_TTL_MS
-                && now - sLastAttemptElapsedMs >= CONFIG_TTL_MS) {
+        boolean ttlExpired = sLastRefreshElapsedMs == 0L
+                || now - sLastRefreshElapsedMs >= CONFIG_TTL_MS;
+        boolean retryReady = sLastAttemptElapsedMs == 0L
+                || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
+        if (ttlExpired && retryReady) {
             sLastAttemptElapsedMs = now;
             final Context refreshCtx = ctx;
             CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
@@ -299,20 +330,29 @@ public final class SBrowserHook {
     private static void refreshConfigSync(Context ctx, boolean force) {
         long now = SystemClock.elapsedRealtime();
         if (!force) {
-            if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+            if (sConfigLoaded
+                    && sLastRefreshElapsedMs != 0L
+                    && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
                 return;
             }
-            if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+            if (!sConfigLoaded
+                    && sLastAttemptElapsedMs != 0L
+                    && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
                 return;
             }
         }
+        boolean shouldSaveCache = false;
         synchronized (REFRESH_LOCK) {
             now = SystemClock.elapsedRealtime();
             if (!force) {
-                if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+                if (sConfigLoaded
+                        && sLastRefreshElapsedMs != 0L
+                        && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
                     return;
                 }
-                if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+                if (!sConfigLoaded
+                        && sLastAttemptElapsedMs != 0L
+                        && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
                     return;
                 }
             }
@@ -326,8 +366,13 @@ public final class SBrowserHook {
                 if (res == null) {
                     return;
                 }
-                sAskAiEnabled = res.getBoolean(KEY_ENABLED, false);
-                sBypassCountry = res.getBoolean(KEY_BYPASS_COUNTRY, true);
+                boolean nextEnabled = res.getBoolean(KEY_ENABLED, false);
+                boolean nextBypass = res.getBoolean(KEY_BYPASS_COUNTRY, true);
+                shouldSaveCache = !sConfigLoaded
+                        || sAskAiEnabled != nextEnabled
+                        || sBypassCountry != nextBypass;
+                sAskAiEnabled = nextEnabled;
+                sBypassCountry = nextBypass;
                 sConfigLoaded = true;
                 sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
                 LOGGED_CONFIG_ERROR.set(false);
@@ -335,6 +380,64 @@ public final class SBrowserHook {
                 if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
                     HookEntry.logE("SBrowserHook: refreshConfigSync failed", t);
                 }
+            }
+        }
+        if (shouldSaveCache) {
+            saveLocalCache(ctx);
+        }
+    }
+
+    private static boolean loadLocalCache(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        synchronized (CACHE_IO_LOCK) {
+            File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
+            if (!cacheFile.isFile()) {
+                return false;
+            }
+            Properties props = new Properties();
+            try (FileInputStream fis = new FileInputStream(cacheFile)) {
+                props.load(fis);
+                String enabledVal = props.getProperty(KEY_ENABLED);
+                if (enabledVal == null) {
+                    return false;
+                }
+                sAskAiEnabled = Boolean.parseBoolean(enabledVal);
+                String bypassVal = props.getProperty(KEY_BYPASS_COUNTRY);
+                sBypassCountry = bypassVal == null || Boolean.parseBoolean(bypassVal);
+                sConfigLoaded = true;
+                return true;
+            } catch (Throwable t) {
+                HookEntry.logE("SBrowserHook: loadLocalCache failed", t);
+                return false;
+            }
+        }
+    }
+
+    private static void saveLocalCache(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        synchronized (CACHE_IO_LOCK) {
+            File cacheDir = ctx.getCacheDir();
+            if (cacheDir == null) {
+                return;
+            }
+            File cacheFile = new File(cacheDir, CONFIG_CACHE_FILE);
+            File tmp = new File(cacheDir, CONFIG_CACHE_FILE + ".tmp." + Process.myPid());
+            Properties props = new Properties();
+            props.setProperty(KEY_ENABLED, String.valueOf(sAskAiEnabled));
+            props.setProperty(KEY_BYPASS_COUNTRY, String.valueOf(sBypassCountry));
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                props.store(fos, "UnlockAI AskAI config cache");
+            } catch (Throwable t) {
+                tmp.delete();
+                HookEntry.logE("SBrowserHook: saveLocalCache failed", t);
+                return;
+            }
+            if (!tmp.renameTo(cacheFile)) {
+                tmp.delete();
             }
         }
     }

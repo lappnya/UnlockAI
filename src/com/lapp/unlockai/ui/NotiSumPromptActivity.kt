@@ -34,6 +34,7 @@ class NotiSumPromptActivity : AppCompatActivity() {
     private var savedPrompt: String = ""
     private var suppressPromptWatcher = false
     private var isRunningHealthInTest = false
+    private var activeHealthInDialog: AlertDialog? = null
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             handleBackRequest()
@@ -71,16 +72,38 @@ class NotiSumPromptActivity : AppCompatActivity() {
             tvPromptFooter.text = "修改后需点击「保存」才会生效并同步至 HealthIn 健康助手。"
             activeTarget = TestEngineMode.CLOUD
         } else {
-            activeTarget = if (UnlockAiPrefs.getNotiSumModelMode(this) == SummaryModelMode.NETWORK) {
-                TestEngineMode.CLOUD
-            } else {
-                TestEngineMode.LOCAL
-            }
+            val restoredTarget = savedInstanceState?.getString(STATE_ACTIVE_TARGET)
+                ?.let { TestEngineMode.fromCode(it) }
+            activeTarget = restoredTarget
+                ?: if (UnlockAiPrefs.getNotiSumModelMode(this) == SummaryModelMode.NETWORK) {
+                    TestEngineMode.CLOUD
+                } else {
+                    TestEngineMode.LOCAL
+                }
             setupTargetTabs()
         }
 
         setupEditorAndActions()
-        loadTargetPrompt(forceReplace = true)
+        loadTargetPrompt(forceReplace = savedInstanceState == null)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_ACTIVE_TARGET, activeTarget.code)
+    }
+
+    override fun onDestroy() {
+        val dialog = activeHealthInDialog
+        activeHealthInDialog = null
+        if (dialog != null) {
+            try {
+                if (dialog.isShowing) {
+                    dialog.dismiss()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -315,15 +338,20 @@ class NotiSumPromptActivity : AppCompatActivity() {
 
             isRunningHealthInTest = true
             val cancelled = AtomicBoolean(false)
-            val loadingDialog = AlertDialog.Builder(this)
+            lateinit var loadingDialog: AlertDialog
+            loadingDialog = AlertDialog.Builder(this)
                 .setTitle("正在模拟生成健康洞察")
                 .setMessage("正在使用当前编辑中的提示词请求 ${config.modelName} …")
                 .setCancelable(false)
                 .setNegativeButton("取消") { _, _ ->
                     cancelled.set(true)
                     isRunningHealthInTest = false
+                    if (activeHealthInDialog === loadingDialog) {
+                        activeHealthInDialog = null
+                    }
                 }
                 .show()
+            activeHealthInDialog = loadingDialog
 
             val sampleContext = getString(R.string.healthin_sample_context)
             Thread {
@@ -333,12 +361,18 @@ class NotiSumPromptActivity : AppCompatActivity() {
                     promptTemplateOverride = draft
                 )
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    if (loadingDialog.isShowing) {
-                        loadingDialog.dismiss()
+                    if (activeHealthInDialog === loadingDialog) {
+                        activeHealthInDialog = null
                     }
-                    isRunningHealthInTest = false
+                    try {
+                        if (loadingDialog.isShowing) {
+                            loadingDialog.dismiss()
+                        }
+                    } catch (_: Throwable) {
+                    }
                     if (cancelled.get()) return@runOnUiThread
+                    isRunningHealthInTest = false
+                    if (isFinishing || isDestroyed) return@runOnUiThread
 
                     if (res.success) {
                         AlertDialog.Builder(this)
@@ -366,5 +400,6 @@ class NotiSumPromptActivity : AppCompatActivity() {
         const val EXTRA_PROMPT_SCOPE = "prompt_scope"
         const val SCOPE_NOTISUM = "notisum"
         const val SCOPE_HEALTHIN = "healthin"
+        private const val STATE_ACTIVE_TARGET = "state_active_target"
     }
 }

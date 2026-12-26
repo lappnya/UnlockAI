@@ -8,10 +8,14 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,8 +25,11 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -84,12 +91,15 @@ public final class HealthInHook {
 
     private static final double MIN_SUPPORTED_MODEL_VERSION = 4.0d;
     private static final int DEFAULT_CLOUD_TIMEOUT_SEC = 30;
+    private static final String CONFIG_CACHE_FILE = "unlockai_healthin_config.properties";
+    private static final long INIT_SYNC_TIMEOUT_MS = 250L;
     private static final long CONFIG_TTL_MS = 300_000L;
     private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final ExecutorService CLOUD_EXECUTOR = Executors.newFixedThreadPool(2);
     private static final Object REFRESH_LOCK = new Object();
+    private static final Object CACHE_IO_LOCK = new Object();
     private static final AtomicBoolean LOGGED_AI_GATE_BYPASS = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
     private static volatile HealthInDexResolver.Anchors sAnchors = new HealthInDexResolver.Anchors();
@@ -134,7 +144,7 @@ public final class HealthInHook {
                     "onCreate",
                     new XC_MethodHook() {
                         @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
+                        protected void beforeHookedMethod(MethodHookParam param) {
                             Object target = param.thisObject;
                             if (target instanceof Application) {
                                 ensureInitialized((Application) target);
@@ -193,9 +203,16 @@ public final class HealthInHook {
             appCtx = app;
         }
         sAppContext = appCtx;
+        boolean loadedFromCache = loadLocalCache(appCtx);
         registerConfigObserverOnce(appCtx);
         final Context refreshCtx = appCtx;
-        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, true));
+        Future<?> initFuture = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, true));
+        if (!loadedFromCache && !sConfigLoaded) {
+            try {
+                initFuture.get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void registerConfigObserverOnce(Context ctx) {
@@ -1241,13 +1258,27 @@ public final class HealthInHook {
         }
         long now = SystemClock.elapsedRealtime();
         if (!sConfigLoaded) {
-            if (now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS) {
-                refreshConfigSync(ctx, false);
+            boolean retryReady = sLastAttemptElapsedMs == 0L
+                    || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
+            if (retryReady) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    final Context refreshCtx = ctx;
+                    try {
+                        CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, false))
+                                .get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    } catch (Throwable ignored) {
+                    }
+                } else {
+                    refreshConfigSync(ctx, false);
+                }
             }
             return;
         }
-        if (now - sLastRefreshElapsedMs >= CONFIG_TTL_MS
-                && now - sLastAttemptElapsedMs >= CONFIG_TTL_MS) {
+        boolean ttlExpired = sLastRefreshElapsedMs == 0L
+                || now - sLastRefreshElapsedMs >= CONFIG_TTL_MS;
+        boolean retryReady = sLastAttemptElapsedMs == 0L
+                || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
+        if (ttlExpired && retryReady) {
             sLastAttemptElapsedMs = now;
             final Context refreshCtx = ctx;
             CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
@@ -1274,20 +1305,31 @@ public final class HealthInHook {
     private static void refreshConfigSync(Context ctx, boolean force) {
         long now = SystemClock.elapsedRealtime();
         if (!force) {
-            if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+            if (sConfigLoaded
+                    && sLastRefreshElapsedMs != 0L
+                    && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
                 return;
             }
-            if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+            if (!sConfigLoaded
+                    && sLastAttemptElapsedMs != 0L
+                    && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
                 return;
             }
         }
+        boolean shouldSaveCache = false;
+        boolean shouldApplyDataDev = false;
+        boolean targetDataDevActive = false;
         synchronized (REFRESH_LOCK) {
             now = SystemClock.elapsedRealtime();
             if (!force) {
-                if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
+                if (sConfigLoaded
+                        && sLastRefreshElapsedMs != 0L
+                        && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
                     return;
                 }
-                if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
+                if (!sConfigLoaded
+                        && sLastAttemptElapsedMs != 0L
+                        && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
                     return;
                 }
             }
@@ -1303,24 +1345,111 @@ public final class HealthInHook {
                     return;
                 }
                 boolean wasDataDevActive = sConfigLoaded && sHealthInEnabled && sDataDevMode;
-                boolean isFirstLoad = !sConfigLoaded;
-                sHealthInEnabled = res.getBoolean(KEY_ENABLED, false);
-                sUnlockSetFeatures = res.getBoolean(KEY_UNLOCK_SET_FEATURES, true);
-                sDataDevMode = res.getBoolean(KEY_DATA_DEV_MODE, false);
-                sCloudAiEnabled = res.getBoolean(KEY_CLOUD_AI_ENABLED, false);
+                boolean isFirstLiveSync = sLastRefreshElapsedMs == 0L;
+                boolean nextEnabled = res.getBoolean(KEY_ENABLED, false);
+                boolean nextUnlockSet = res.getBoolean(KEY_UNLOCK_SET_FEATURES, true);
+                boolean nextDataDev = res.getBoolean(KEY_DATA_DEV_MODE, false);
+                boolean nextCloudAi = res.getBoolean(KEY_CLOUD_AI_ENABLED, false);
                 int timeoutSec = res.getInt(KEY_CLOUD_TIMEOUT_SEC, DEFAULT_CLOUD_TIMEOUT_SEC);
-                sCloudTimeoutSec = Math.max(5, Math.min(120, timeoutSec));
+                int nextTimeout = Math.max(5, Math.min(120, timeoutSec));
+
+                shouldSaveCache = !sConfigLoaded
+                        || sHealthInEnabled != nextEnabled
+                        || sUnlockSetFeatures != nextUnlockSet
+                        || sDataDevMode != nextDataDev
+                        || sCloudAiEnabled != nextCloudAi
+                        || sCloudTimeoutSec != nextTimeout;
+
+                sHealthInEnabled = nextEnabled;
+                sUnlockSetFeatures = nextUnlockSet;
+                sDataDevMode = nextDataDev;
+                sCloudAiEnabled = nextCloudAi;
+                sCloudTimeoutSec = nextTimeout;
                 sConfigLoaded = true;
                 sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
                 LOGGED_CONFIG_ERROR.set(false);
-                boolean nowDataDevActive = sHealthInEnabled && sDataDevMode;
-                if (nowDataDevActive != wasDataDevActive || (isFirstLoad && nowDataDevActive)) {
-                    applyDataPlatformDevModeState(sAppClassLoader, nowDataDevActive);
-                }
+                targetDataDevActive = sHealthInEnabled && sDataDevMode;
+                shouldApplyDataDev = targetDataDevActive != wasDataDevActive
+                        || (isFirstLiveSync && targetDataDevActive);
             } catch (Throwable t) {
                 if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
                     HookEntry.logE("HealthInHook: refreshConfigSync failed", t);
                 }
+            }
+        }
+        if (shouldSaveCache) {
+            saveLocalCache(ctx);
+        }
+        if (shouldApplyDataDev) {
+            applyDataPlatformDevModeState(sAppClassLoader, targetDataDevActive);
+        }
+    }
+
+    private static boolean loadLocalCache(Context ctx) {
+        if (ctx == null) {
+            return false;
+        }
+        synchronized (CACHE_IO_LOCK) {
+            File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
+            if (!cacheFile.isFile()) {
+                return false;
+            }
+            Properties props = new Properties();
+            try (FileInputStream fis = new FileInputStream(cacheFile)) {
+                props.load(fis);
+                String enabledVal = props.getProperty(KEY_ENABLED);
+                if (enabledVal == null) {
+                    return false;
+                }
+                sHealthInEnabled = Boolean.parseBoolean(enabledVal);
+                String unlockVal = props.getProperty(KEY_UNLOCK_SET_FEATURES);
+                sUnlockSetFeatures = unlockVal == null || Boolean.parseBoolean(unlockVal);
+                sDataDevMode = Boolean.parseBoolean(props.getProperty(KEY_DATA_DEV_MODE));
+                sCloudAiEnabled = Boolean.parseBoolean(props.getProperty(KEY_CLOUD_AI_ENABLED));
+                String timeoutVal = props.getProperty(KEY_CLOUD_TIMEOUT_SEC);
+                int parsedTimeout = DEFAULT_CLOUD_TIMEOUT_SEC;
+                if (timeoutVal != null) {
+                    try {
+                        parsedTimeout = Integer.parseInt(timeoutVal.trim());
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+                sCloudTimeoutSec = Math.max(5, Math.min(120, parsedTimeout));
+                sConfigLoaded = true;
+                return true;
+            } catch (Throwable t) {
+                HookEntry.logE("HealthInHook: loadLocalCache failed", t);
+                return false;
+            }
+        }
+    }
+
+    private static void saveLocalCache(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        synchronized (CACHE_IO_LOCK) {
+            File cacheDir = ctx.getCacheDir();
+            if (cacheDir == null) {
+                return;
+            }
+            File cacheFile = new File(cacheDir, CONFIG_CACHE_FILE);
+            File tmp = new File(cacheDir, CONFIG_CACHE_FILE + ".tmp." + Process.myPid());
+            Properties props = new Properties();
+            props.setProperty(KEY_ENABLED, String.valueOf(sHealthInEnabled));
+            props.setProperty(KEY_UNLOCK_SET_FEATURES, String.valueOf(sUnlockSetFeatures));
+            props.setProperty(KEY_DATA_DEV_MODE, String.valueOf(sDataDevMode));
+            props.setProperty(KEY_CLOUD_AI_ENABLED, String.valueOf(sCloudAiEnabled));
+            props.setProperty(KEY_CLOUD_TIMEOUT_SEC, String.valueOf(sCloudTimeoutSec));
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                props.store(fos, "UnlockAI HealthIn config cache");
+            } catch (Throwable t) {
+                tmp.delete();
+                HookEntry.logE("HealthInHook: saveLocalCache failed", t);
+                return;
+            }
+            if (!tmp.renameTo(cacheFile)) {
+                tmp.delete();
             }
         }
     }

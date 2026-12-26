@@ -1053,12 +1053,13 @@ public final class NiceGalleryHook {
             boolean prevEnabled = sEnabled;
             String prevCountry = sTargetCountryIso;
             boolean prevRemoveWatermark = sRemoveVisibleWatermark;
+            boolean prevGlobalStyles = sGlobalStyles;
             boolean changed =
                     !sConfigLoaded
                             || prevEnabled != enabled
                             || !prevCountry.equalsIgnoreCase(country)
                             || prevRemoveWatermark != removeWatermark
-                            || sGlobalStyles != globalStyles;
+                            || prevGlobalStyles != globalStyles;
 
             sEnabled = enabled;
             sTargetCountryIso = country;
@@ -1090,6 +1091,9 @@ public final class NiceGalleryHook {
                 ClassLoader cl = sTargetClassLoader;
                 if (cl != null && !"init_sync".equals(reason)) {
                     reconcileAllEndpointCaches(ctx, cl, "config_change:" + reason);
+                }
+                if (sGateSwitches == null && sStylesHooked && prevGlobalStyles != globalStyles) {
+                    announceStyles(globalStyles);
                 }
                 if (isOutdated()) {
                     restartIfOutdated(RESTART_DELAY_MS);

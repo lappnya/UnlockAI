@@ -616,6 +616,9 @@ public final class SystemUiHook {
         }
         CharSequence current = tv.getText();
         if (!TextUtils.isEmpty(summary) && current != null && summary.contentEquals(current)) {
+            OriginalTextState existing = ORIG_TEXT_CACHE.get(tv);
+            int origMaxLines = existing != null ? existing.maxLines : tv.getMaxLines();
+            ORIG_TEXT_CACHE.put(tv, new OriginalTextState(null, origMaxLines));
             return;
         }
         ORIG_TEXT_CACHE.put(tv, new OriginalTextState(current, tv.getMaxLines()));
@@ -627,10 +630,12 @@ public final class SystemUiHook {
         }
         stopSparkleAnimationOnTextView(tv);
         OriginalTextState st = ORIG_TEXT_CACHE.get(tv);
-        if (st != null && st.text != null) {
+        if (st != null) {
             tv.setMaxLines(st.maxLines);
-            tv.setText(st.text);
-            return;
+            if (st.text != null) {
+                tv.setText(st.text);
+                return;
+            }
         }
         CharSequence fallback = getOriginalTextFromRow(row);
         if (fallback != null) {
@@ -692,7 +697,30 @@ public final class SystemUiHook {
         try {
             StatusBarNotification sbn = resolveSbn(null, null, row);
             if (sbn != null && sbn.getNotification() != null && sbn.getNotification().extras != null) {
-                return sbn.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT);
+                Bundle extras = sbn.getNotification().extras;
+                CharSequence text = extras.getCharSequence(Notification.EXTRA_TEXT);
+                if (!TextUtils.isEmpty(text)) {
+                    return text;
+                }
+                CharSequence bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                if (!TextUtils.isEmpty(bigText)) {
+                    return bigText;
+                }
+                CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+                if (lines != null && lines.length > 0) {
+                    StringBuilder sb = new StringBuilder();
+                    for (CharSequence line : lines) {
+                        if (!TextUtils.isEmpty(line)) {
+                            if (sb.length() > 0) {
+                                sb.append('\n');
+                            }
+                            sb.append(line);
+                        }
+                    }
+                    if (sb.length() > 0) {
+                        return sb.toString();
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }

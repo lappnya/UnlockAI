@@ -4,7 +4,9 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.WeakHashMap;
 import org.json.JSONObject;
 
 public final class AiCoreChnHook {
@@ -28,6 +30,113 @@ public final class AiCoreChnHook {
     private static final ThreadLocal<Boolean> IS_PLAYGROUND = new ThreadLocal<>();
     private static final ThreadLocal<String> PLAYGROUND_PROMPT = new ThreadLocal<>();
     private static final ThreadLocal<String> PLAYGROUND_ADAPTER = new ThreadLocal<>();
+    private static final Object CONT_LOCK = new Object();
+    private static final WeakHashMap<Object, RequestContext> CONTINUATION_CONTEXTS =
+            new WeakHashMap<>();
+
+    private static final class RequestContext {
+        final boolean isNotiSummary;
+        final String summaryType;
+        final String notiSummaryPrompt;
+        final boolean isPlayground;
+        final String playgroundPrompt;
+        final String playgroundAdapter;
+
+        RequestContext(
+                boolean isNotiSummary,
+                String summaryType,
+                String notiSummaryPrompt,
+                boolean isPlayground,
+                String playgroundPrompt,
+                String playgroundAdapter) {
+            this.isNotiSummary = isNotiSummary;
+            this.summaryType = summaryType;
+            this.notiSummaryPrompt = notiSummaryPrompt;
+            this.isPlayground = isPlayground;
+            this.playgroundPrompt = playgroundPrompt;
+            this.playgroundAdapter = playgroundAdapter;
+        }
+    }
+
+    private static void applyThreadLocals(RequestContext ctx) {
+        if (ctx.isNotiSummary) {
+            IS_NOTI_SUMMARY.set(Boolean.TRUE);
+            SUMMARY_TYPE.set(ctx.summaryType);
+            if (ctx.notiSummaryPrompt != null) {
+                NOTI_SUMMARY_PROMPT.set(ctx.notiSummaryPrompt);
+            } else {
+                NOTI_SUMMARY_PROMPT.remove();
+            }
+        } else {
+            IS_NOTI_SUMMARY.remove();
+            SUMMARY_TYPE.remove();
+            NOTI_SUMMARY_PROMPT.remove();
+        }
+        if (ctx.isPlayground) {
+            IS_PLAYGROUND.set(Boolean.TRUE);
+            PLAYGROUND_PROMPT.set(ctx.playgroundPrompt);
+            PLAYGROUND_ADAPTER.set(ctx.playgroundAdapter);
+        } else {
+            IS_PLAYGROUND.remove();
+            PLAYGROUND_PROMPT.remove();
+            PLAYGROUND_ADAPTER.remove();
+        }
+    }
+
+    private static void clearThreadLocals() {
+        IS_NOTI_SUMMARY.remove();
+        SUMMARY_TYPE.remove();
+        NOTI_SUMMARY_PROMPT.remove();
+        IS_PLAYGROUND.remove();
+        PLAYGROUND_PROMPT.remove();
+        PLAYGROUND_ADAPTER.remove();
+    }
+
+    private static Object extractContinuation(Object[] args) {
+        if (args == null || args.length == 0) {
+            return null;
+        }
+        Object last = args[args.length - 1];
+        if (last == null) {
+            return null;
+        }
+        for (Class<?> c = last.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Class<?> iface : c.getInterfaces()) {
+                if ("kotlin.coroutines.Continuation".equals(iface.getName())) {
+                    return last;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object extractParentCompletion(Object cont) {
+        if (cont == null) {
+            return null;
+        }
+        try {
+            Method m = cont.getClass().getMethod("getCompletion");
+            return m.invoke(cont);
+        } catch (Throwable ignored) {
+        }
+        for (Class<?> c = cont.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField("completion");
+                f.setAccessible(true);
+                return f.get(cont);
+            } catch (NoSuchFieldException ignored) {
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCoroutineSuspended(Object res) {
+        return res != null
+                && "COROUTINE_SUSPENDED".equals(res.toString())
+                && res.getClass().getName().endsWith("CoroutineSingletons");
+    }
 
     private AiCoreChnHook() {
     }
@@ -173,6 +282,7 @@ public final class AiCoreChnHook {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     try {
+                        Object cont = extractContinuation(param.args);
                         if (param.args != null && param.args.length >= 2
                                 && param.args[1] instanceof String) {
                             String text = (String) param.args[1];
@@ -195,13 +305,15 @@ public final class AiCoreChnHook {
                                     text = text.substring(0, MAX_INPUT_CHARS);
                                 }
                                 param.args[1] = text;
-                                IS_NOTI_SUMMARY.set(Boolean.TRUE);
-                                SUMMARY_TYPE.set(summaryType);
-                                if (customPrompt != null) {
-                                    NOTI_SUMMARY_PROMPT.set(customPrompt);
-                                } else {
-                                    NOTI_SUMMARY_PROMPT.remove();
+                                RequestContext reqCtx = new RequestContext(
+                                        true, summaryType, customPrompt, false, null, null);
+                                applyThreadLocals(reqCtx);
+                                if (cont != null) {
+                                    synchronized (CONT_LOCK) {
+                                        CONTINUATION_CONTEXTS.put(cont, reqCtx);
+                                    }
                                 }
+                                return;
                             } else if (text.startsWith(PLAYGROUND_MARKER)) {
                                 String rawJson = text.substring(PLAYGROUND_MARKER.length());
                                 String mode = "prompt";
@@ -235,9 +347,30 @@ public final class AiCoreChnHook {
                                             : "%s";
                                 }
                                 param.args[1] = userText;
-                                IS_PLAYGROUND.set(Boolean.TRUE);
-                                PLAYGROUND_PROMPT.set(effectivePrompt);
-                                PLAYGROUND_ADAPTER.set(adapter);
+                                RequestContext reqCtx = new RequestContext(
+                                        false, null, null, true, effectivePrompt, adapter);
+                                applyThreadLocals(reqCtx);
+                                if (cont != null) {
+                                    synchronized (CONT_LOCK) {
+                                        CONTINUATION_CONTEXTS.put(cont, reqCtx);
+                                    }
+                                }
+                                return;
+                            }
+                        }
+                        if (cont != null) {
+                            RequestContext restored;
+                            synchronized (CONT_LOCK) {
+                                restored = CONTINUATION_CONTEXTS.get(cont);
+                                if (restored == null) {
+                                    Object parent = extractParentCompletion(cont);
+                                    if (parent != null) {
+                                        restored = CONTINUATION_CONTEXTS.get(parent);
+                                    }
+                                }
+                            }
+                            if (restored != null) {
+                                applyThreadLocals(restored);
                             }
                         }
                     } catch (Throwable t) {
@@ -248,12 +381,20 @@ public final class AiCoreChnHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     try {
-                        IS_NOTI_SUMMARY.remove();
-                        SUMMARY_TYPE.remove();
-                        NOTI_SUMMARY_PROMPT.remove();
-                        IS_PLAYGROUND.remove();
-                        PLAYGROUND_PROMPT.remove();
-                        PLAYGROUND_ADAPTER.remove();
+                        clearThreadLocals();
+                        if (param.getThrowable() != null
+                                || !isCoroutineSuspended(param.getResult())) {
+                            Object cont = extractContinuation(param.args);
+                            if (cont != null) {
+                                Object parent = extractParentCompletion(cont);
+                                synchronized (CONT_LOCK) {
+                                    CONTINUATION_CONTEXTS.remove(cont);
+                                    if (parent != null) {
+                                        CONTINUATION_CONTEXTS.remove(parent);
+                                    }
+                                }
+                            }
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
