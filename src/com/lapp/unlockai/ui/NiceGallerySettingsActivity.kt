@@ -234,7 +234,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val current = if (changed === globalStylesPref) "国行风格" else "国行服务"
         val scopes = listOfNotNull(
             "图片编辑器".takeIf { editorMissing },
-            " Samsung Visual Cloud Core".takeIf { cloudCoreMissing }
+            "Samsung Visual Cloud Core".takeIf { cloudCoreMissing }
         ).joinToString("和")
         val apps = if (cloudCoreMissing) "图片编辑器和 Samsung Visual Cloud Core" else "图片编辑器"
         val openPackage = if (editorMissing) PKG_PHOTO_EDITOR else PKG_CLOUD_CORE
@@ -242,7 +242,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             .setTitle("${changed.title}尚未生效")
             .setMessage(
                 "目前仍使用$current，还需要两步：\n\n" +
-                    "1. 在 LSPosed 的 UnlockAI 作用域中勾选$scopes\n" +
+                    "1. 在模块管理器的 UnlockAI 作用域中勾选$scopes\n" +
                     "2. 强制停止$apps"
             )
             .setPositiveButton("打开应用信息") { _, _ -> openAppDetails(ctx, openPackage) }
@@ -302,7 +302,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             !globalStyles -> "人像、照片、宠物风格生成保持国行服务商"
             editorActive == false -> EDITOR_MISSING
             cloudCoreActive == false ->
-                "未生效，请在 LSPosed 中勾选 Samsung Visual Cloud Core，并强制停止它"
+                "未生效，请在模块管理器中勾选 Samsung Visual Cloud Core，并强制停止它"
             else -> "人像、照片、宠物风格生成替换为外版服务"
         }
 
@@ -469,7 +469,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
 
     companion object {
         private const val EDITOR_MISSING =
-            "未生效，请在 LSPosed 中勾选图片编辑器，并强制停止它"
+            "未生效，请在模块管理器中勾选图片编辑器，并强制停止它"
         const val PKG_PHOTO_EDITOR = "com.sec.android.mimage.photoretouching"
         const val PKG_CLOUD_CORE = "com.samsung.android.visual.cloudcore"
         const val PKG_GALLERY = "com.sec.android.gallery3d"

@@ -10,6 +10,7 @@ import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -74,6 +75,7 @@ final class NiceGalleryStyleHook {
 
     private static final AtomicBoolean LOGGED_MENU = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_GEMPIX_ERROR = new AtomicBoolean(false);
+    private static final Set<String> LOGGED_STYLE_MAPS = ConcurrentHashMap.newKeySet();
 
     private NiceGalleryStyleHook() {
     }
@@ -167,8 +169,10 @@ final class NiceGalleryStyleHook {
                     String globalId = arg instanceof String ? ids.get(arg) : null;
                     if (globalId != null) {
                         param.args[i] = globalId;
-                        HookEntry.logI("NiceGalleryHook: " + label + " style "
-                                + arg + " -> " + globalId);
+                        if (LOGGED_STYLE_MAPS.add(label + ":" + arg)) {
+                            HookEntry.logI("NiceGalleryHook: " + label + " style "
+                                    + arg + " -> " + globalId);
+                        }
                     }
                 }
             }

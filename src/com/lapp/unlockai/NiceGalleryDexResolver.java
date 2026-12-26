@@ -117,11 +117,6 @@ final class NiceGalleryDexResolver {
     private static final String ANCHOR_SAVE_WATERMARK =
             "saveWatermark : canvas shortAxis = ";
 
-    private static final String[] WATCHED_STRINGS = {
-            ANCHOR_GET_WATERMARK_BITMAP,
-            ANCHOR_SAVE_WATERMARK
-    };
-
     /** Build.PRODUCT suffixes checked together only by the "is China build" gate. */
     private static final String[] CHINA_PRODUCT_SUFFIXES = {"zc", "zm", "zcx", "zcw", "ctcx"};
     private static final String ANCHOR_PORTRAIT_GENERATOR = "runGenStyleStudio type : ";

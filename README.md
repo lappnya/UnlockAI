@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.6.1-beta.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.7.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---
@@ -182,7 +182,7 @@ flowchart LR
     N1 --> N1a["Application.onCreate 前置读私有缓存, 并在 250ms 内限时同步最新设置, 监听 /nicegallery (5m TTL 异步刷新)"]
     N1 --> N1b["三态自动清缓存: 开启清国行 / 换地区或集群不符重拉 / 关闭清海外自动恢复国行原厂"]
     N1 --> N1c["NiceGalleryLink: 应答设置页的作用域检测, 未加载模块时设置页提示未生效"]
-    N1 --> N1d["NiceGalleryConnection: 服务器返回结果后记录实际连接的服务器、模型代号与耗时, 仅存本机, 不含图片内容"]
+    N1 --> N1d["NiceGalleryConnection: 精准挂钩回包日志与解析方法 (无全局 JSON 拦截), 仅存本机服务器/模型代号与耗时, 不含图片内容"]
 
     NG --> N2["地区身份改写与节点强制锁定"]
     N2 --> N2a["SemSystemProperties.getCountryIso 与 ro.csc.countryiso_code 改为所选服务器对应的国家 (默认 KR)"]
@@ -191,18 +191,18 @@ flowchart LR
     N2 --> N2d["getServerTarget / saveSCSEndpoint 强制锁定集群 (US -> use2, GB -> euw1, KR -> apne2)"]
 
     NG --> N3["去除 AI 编辑可见水印 (可选, 默认关)"]
-    N3 --> N3a["NiceGalleryDexResolver: 双日志锚点 + 静态方法签名定位绘制方法并缓存 (无盲猜兜底)"]
+    N3 --> N3a["NiceGalleryDexResolver: 单遍早停扫描双日志锚点 + 静态方法签名, 异常不写空缓存并原子落盘 (无盲猜兜底)"]
     N3 --> N3b["开关开启时仅跳过左下角可见水印绘制, 完整保留隐形水印、C2PA 元数据与普通相机/相框水印"]
 
     NG --> N4["手绘创作与重新生成 (跟随外版 AI 修图开关, 默认开)"]
-    N4 --> N4a["NiceGalleryDexResolver: 按字符串与调用结构定位国行判断方法, 任一锚点缺失则整体不启用"]
+    N4 --> N4a["NiceGalleryDexResolver: 单遍扫描按字符串与调用结构定位国行判断方法, 任一锚点缺失则整体不启用"]
     N4 --> N4b["按调用方放行, 不改全局国行判断, 保留 AI 生成标识; 开关状态在编辑器进程启动时确定, 之后切换则在编辑器关闭时结束其进程"]
 
     NG --> N5["外版 AI 风格 (单独开关, 默认关)"]
     N5 --> N5a["人像菜单与风格 ID 换成外版, 照片与宠物风格 ID 逐项对应到外版"]
     N5 --> N5b["com.samsung.android.visual.cloudcore · NiceGalleryCloudCoreHook"]
     N5b --> N5c["NiceGalleryLink: 编辑器启动时告知所用风格版本, 收到应答才启用外版 (未勾选作用域则保持国行)"]
-    N5b --> N5d["每次请求前读取所选服务器, 改写国家码并锁定集群; 编辑器恢复国行后丢弃海外节点, 由系统重新获取国行节点"]
+    N5b --> N5d["源头拦截请求入口与配置服务器拉取 (无全局 SharedPreferences 拦截, 清数据首枪锁定集群), 恢复国行后丢弃海外节点"]
 ```
 
 ---
