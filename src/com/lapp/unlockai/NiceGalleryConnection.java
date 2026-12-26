@@ -4,7 +4,12 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 import org.json.JSONArray;
@@ -28,31 +33,159 @@ final class NiceGalleryConnection {
             "scsServerLatency", "dataReceivedElapsedTime"
     };
     private static final String REPLY_MARK = "\"scsServerLatency\"";
+    private static final String CLASS_LOG_SERVER_LOG =
+            "com.samsung.android.lvmcommon.utils.logger.LogServerLog";
 
     private NiceGalleryConnection() {
     }
 
-    static void watch(Supplier<Context> context, Supplier<String> server, Executor executor) {
+    static void watchPhotoEditor(
+            ClassLoader cl, Supplier<Context> context, Supplier<String> server, Executor executor) {
         try {
-            XposedHelpers.findAndHookConstructor(
-                    JSONObject.class,
+            XposedHelpers.findAndHookMethod(
+                    CLASS_LOG_SERVER_LOG,
+                    cl,
+                    "parseLog",
                     String.class,
                     new XC_MethodHook() {
                         @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            Object raw =
+                                    param.args != null && param.args.length > 0
+                                            ? param.args[0]
+                                            : null;
+                            onReplyJson(raw, context, server, executor);
+                        }
+                    });
+            HookEntry.logI("NiceGalleryConnection: hooked PhotoEditor LogServerLog.parseLog");
+        } catch (Throwable t) {
+            HookEntry.logE("NiceGalleryConnection: hook PhotoEditor parseLog failed", t);
+        }
+    }
+
+    static void watchCloudCore(
+            XC_LoadPackage.LoadPackageParam lpparam,
+            Supplier<Context> context,
+            Supplier<String> server,
+            Executor executor) {
+        try {
+            String spec = NiceGalleryDexResolver.resolveCloudCoreReplyParser(lpparam);
+            if (spec == null) {
+                HookEntry.logI(
+                        "NiceGalleryConnection: VisualCloudCore reply parser anchor not found,"
+                                + " skipping");
+                return;
+            }
+            int hash = spec.indexOf('#');
+            if (hash <= 0 || hash + 1 >= spec.length()) {
+                return;
+            }
+            String className = spec.substring(0, hash);
+            String methodName = spec.substring(hash + 1);
+            Class<?> cls = Class.forName(className, false, lpparam.classLoader);
+            Method target = cls.getDeclaredMethod(methodName, Object.class);
+
+            Field resultField = null;
+            int resultFieldCount = 0;
+            Field extractorField = null;
+            Method extractorMethod = null;
+            int extractorCount = 0;
+            for (Field f : cls.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                Class<?> type = f.getType();
+                if (type == Object.class) {
+                    resultField = f;
+                    resultFieldCount++;
+                } else if (type.isInterface()) {
+                    Method candidate = findSingleObjectUnaryMethod(type);
+                    if (candidate != null) {
+                        extractorField = f;
+                        extractorMethod = candidate;
+                        extractorCount++;
+                    }
+                }
+            }
+            if (resultFieldCount != 1
+                    || extractorCount != 1
+                    || resultField == null
+                    || extractorField == null
+                    || extractorMethod == null) {
+                HookEntry.logI(
+                        "NiceGalleryConnection: VisualCloudCore reply parser fields unexpected"
+                                + " for "
+                                + spec
+                                + " (result="
+                                + resultFieldCount
+                                + ", extractor="
+                                + extractorCount
+                                + ")");
+                return;
+            }
+            resultField.setAccessible(true);
+            extractorField.setAccessible(true);
+            extractorMethod.setAccessible(true);
+
+            final Field finalResultField = resultField;
+            final Field finalExtractorField = extractorField;
+            final Method finalExtractorMethod = extractorMethod;
+            XposedBridge.hookMethod(
+                    target,
+                    new XC_MethodHook() {
+                        @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.getThrowable() != null || !isReply(param.args[0])) {
+                            if (param.getThrowable() != null) {
                                 return;
                             }
-                            Context ctx = context.get();
-                            String name = server.get();
-                            if (ctx != null && name != null && !name.isEmpty()) {
-                                String detail = detailOf((JSONObject) param.thisObject);
-                                executor.execute(() -> report(ctx, name, detail));
+                            try {
+                                Object response = finalResultField.get(param.thisObject);
+                                Object extractor = finalExtractorField.get(param.thisObject);
+                                if (response != null && extractor != null) {
+                                    Object raw = finalExtractorMethod.invoke(extractor, response);
+                                    onReplyJson(raw, context, server, executor);
+                                }
+                            } catch (Throwable ignored) {
                             }
                         }
                     });
+            HookEntry.logI("NiceGalleryConnection: hooked VisualCloudCore " + spec);
         } catch (Throwable t) {
-            HookEntry.logE("NiceGalleryConnection: hook failed", t);
+            HookEntry.logE("NiceGalleryConnection: hook VisualCloudCore reply parser failed", t);
+        }
+    }
+
+    private static Method findSingleObjectUnaryMethod(Class<?> iface) {
+        Method match = null;
+        for (Method m : iface.getDeclaredMethods()) {
+            Class<?>[] params = m.getParameterTypes();
+            if (params.length == 1
+                    && params[0] == Object.class
+                    && m.getReturnType() == Object.class) {
+                if (match != null) {
+                    return null;
+                }
+                match = m;
+            }
+        }
+        return match;
+    }
+
+    private static void onReplyJson(
+            Object raw, Supplier<Context> context, Supplier<String> server, Executor executor) {
+        if (!isReply(raw)) {
+            return;
+        }
+        Context ctx = context.get();
+        String name = server.get();
+        if (ctx == null || name == null || name.isEmpty()) {
+            return;
+        }
+        try {
+            JSONObject reply = new JSONObject((String) raw);
+            String detail = detailOf(reply);
+            executor.execute(() -> report(ctx, name, detail));
+        } catch (JSONException ignored) {
         }
     }
 

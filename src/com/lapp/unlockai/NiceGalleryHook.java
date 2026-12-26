@@ -152,7 +152,7 @@ public final class NiceGalleryHook {
         hookScsConfigClass(cl, CLASS_SCS_CONFIG, "SCSConfiguration");
         hookScsConfigClass(cl, CLASS_SCS_LLM_CONFIG, "SCSLLMConfiguration");
         hookScopeCheck(cl);
-        NiceGalleryConnection.watch(() -> sAppContext, () -> sLastTarget, CONFIG_EXECUTOR);
+        NiceGalleryConnection.watchPhotoEditor(cl, () -> sAppContext, () -> sLastTarget, CONFIG_EXECUTOR);
 
         NiceGalleryDexResolver.Anchors anchors = NiceGalleryDexResolver.resolve(lpparam);
         HookEntry.logI("NiceGalleryHook: DEX anchors " + anchors.summary());

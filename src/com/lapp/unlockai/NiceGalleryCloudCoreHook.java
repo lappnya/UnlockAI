@@ -93,8 +93,8 @@ public final class NiceGalleryCloudCoreHook {
             hookEndpointPrefs(contextImpl);
             hookCountryCode(props);
             hookStyleLink(provider);
-            NiceGalleryConnection.watch(
-                    () -> sContext, NiceGalleryCloudCoreHook::endpointInUse, SYNC_EXECUTOR);
+            NiceGalleryConnection.watchCloudCore(
+                    lpparam, () -> sContext, NiceGalleryCloudCoreHook::endpointInUse, SYNC_EXECUTOR);
             HookEntry.logI("NiceGalleryCloudCoreHook: installed");
         } catch (Throwable t) {
             HookEntry.logE("NiceGalleryCloudCoreHook: install failed", t);

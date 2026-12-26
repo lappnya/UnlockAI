@@ -1,6 +1,7 @@
 package com.lapp.unlockai;
 
 import android.content.pm.ApplicationInfo;
+import android.os.Process;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -33,6 +34,12 @@ import java.util.zip.ZipFile;
 final class NiceGalleryDexResolver {
 
     private static final String CACHE_REL_PATH = "cache/unlockai_nicegallery_anchors.properties";
+    private static final String CLOUD_CORE_CACHE_REL_PATH =
+            "cache/unlockai_cloudcore_anchors.properties";
+    private static final String CLOUD_CORE_SCHEMA_VER = "1";
+    private static final String ANCHOR_VCC_SERVER_LOG = "Server log:\n";
+    private static final String ANCHOR_VCC_SERVER_LATENCY = "scsServerLatency";
+    private static final String ANCHOR_VCC_UPLOAD_LATENCY = "dataReceivedElapsedTime";
     private static final String KEY_APK_STAMP = "apk_stamp";
     private static final String KEY_SCHEMA_VER = "schema_ver";
     private static final String SCHEMA_VER = "3";
@@ -224,6 +231,122 @@ final class NiceGalleryDexResolver {
         }
         anchors.resolveElapsedMs = Math.max(0L, System.currentTimeMillis() - startMs);
         return anchors;
+    }
+
+    static String resolveCloudCoreReplyParser(XC_LoadPackage.LoadPackageParam lpparam) {
+        if (lpparam == null || lpparam.appInfo == null) {
+            return null;
+        }
+        ApplicationInfo appInfo = lpparam.appInfo;
+        String apkStamp = buildApkStamp(appInfo);
+        File cacheFile = appInfo.dataDir == null || appInfo.dataDir.isEmpty()
+                ? null
+                : new File(appInfo.dataDir, CLOUD_CORE_CACHE_REL_PATH);
+        if (cacheFile != null && !apkStamp.isEmpty() && cacheFile.isFile()) {
+            try (FileInputStream fis = new FileInputStream(cacheFile)) {
+                Properties p = new Properties();
+                p.load(fis);
+                if (CLOUD_CORE_SCHEMA_VER.equals(p.getProperty(KEY_SCHEMA_VER))
+                        && apkStamp.equals(p.getProperty(KEY_APK_STAMP))) {
+                    String cls = Anchors.getOrEmpty(p, "replyParserClass");
+                    String method = Anchors.getOrEmpty(p, "replyParserMethod");
+                    if (!cls.isEmpty() && !method.isEmpty()) {
+                        return cls + "#" + method;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall through to fresh scan.
+            }
+        }
+        if (appInfo.sourceDir == null || appInfo.sourceDir.isEmpty()) {
+            return null;
+        }
+        final String[] found = new String[2];
+        try (ZipFile zip = new ZipFile(appInfo.sourceDir)) {
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements() && found[0] == null) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (name == null || !name.startsWith("classes") || !name.endsWith(".dex")) {
+                    continue;
+                }
+                byte[] dex = readEntryBytes(zip, entry);
+                if (dex == null) {
+                    continue;
+                }
+                DexTables t = new DexTables(dex);
+                int idxServerLog = t.findString(ANCHOR_VCC_SERVER_LOG);
+                int idxServerLatency = t.findString(ANCHOR_VCC_SERVER_LATENCY);
+                int idxUploadLatency = t.findString(ANCHOR_VCC_UPLOAD_LATENCY);
+                if (idxServerLog < 0 || idxServerLatency < 0 || idxUploadLatency < 0) {
+                    continue;
+                }
+                Set<Integer> strings = new HashSet<>();
+                forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
+                    if (found[0] != null || isStatic) {
+                        return;
+                    }
+                    String[] sig = t.signature(methodIdx);
+                    if (sig == null
+                            || !"(Ljava/lang/Object;)".equals(sig[2])
+                            || !"Ljava/lang/Object;".equals(sig[1])) {
+                        return;
+                    }
+                    strings.clear();
+                    readBody(t.dex, codeOff, strings, null, null);
+                    if (strings.contains(idxServerLog)
+                            && strings.contains(idxServerLatency)
+                            && strings.contains(idxUploadLatency)) {
+                        found[0] = descriptorToJavaName(classDesc);
+                        found[1] = sig[0];
+                    }
+                });
+            }
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "NiceGalleryDexResolver: VisualCloudCore reply parser scan failed", t);
+            return null;
+        }
+        if (found[0] == null || found[1] == null) {
+            return null;
+        }
+        if (cacheFile != null && !apkStamp.isEmpty()) {
+            writePropertiesAtomic(
+                    cacheFile,
+                    CLOUD_CORE_SCHEMA_VER,
+                    apkStamp,
+                    found[0],
+                    found[1]);
+        }
+        return found[0] + "#" + found[1];
+    }
+
+    private static void writePropertiesAtomic(
+            File cacheFile,
+            String schemaVer,
+            String apkStamp,
+            String cls,
+            String method
+    ) {
+        try {
+            File parent = cacheFile.getParentFile();
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs();
+            }
+            Properties p = new Properties();
+            p.setProperty(KEY_SCHEMA_VER, schemaVer);
+            p.setProperty(KEY_APK_STAMP, apkStamp);
+            p.setProperty("replyParserClass", cls);
+            p.setProperty("replyParserMethod", method);
+            File tmp = new File(parent, cacheFile.getName() + ".tmp." + Process.myPid());
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                p.store(fos, "UnlockAI VisualCloudCore DEX anchor cache");
+            }
+            if (!tmp.renameTo(cacheFile)) {
+                tmp.delete();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static String buildApkStamp(ApplicationInfo appInfo) {
