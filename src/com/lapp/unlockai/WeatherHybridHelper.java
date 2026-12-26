@@ -75,6 +75,12 @@ final class WeatherHybridHelper {
         t.setDaemon(true);
         return t;
     });
+    private static final AtomicInteger SEARCH_THREAD_SEQ = new AtomicInteger(1);
+    private static final ExecutorService SEARCH_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "UnlockAI-WeatherSearch-" + SEARCH_THREAD_SEQ.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
 
     private static final ConcurrentHashMap<String, CacheEntry> TWC_CACHE =
             new ConcurrentHashMap<>();
@@ -246,9 +252,13 @@ final class WeatherHybridHelper {
         }
         long now = SystemClock.elapsedRealtime();
         pruneExpiredManualWorkers(now);
-        ACTIVE_MANUAL_WORKERS.put(
+        Long prev = ACTIVE_MANUAL_WORKERS.put(
                 System.identityHashCode(worker), now + MANUAL_REFRESH_WINDOW_MS);
-        MANUAL_REFRESH_GEN.incrementAndGet();
+        // RefreshWorker.run is a suspend function and can be re-entered on coroutine resume;
+        // only advance generation when a new manual worker instance starts.
+        if (prev == null) {
+            MANUAL_REFRESH_GEN.incrementAndGet();
+        }
     }
 
     static void onRefreshWorkerEnded(Object worker) {
@@ -435,7 +445,7 @@ final class WeatherHybridHelper {
         InFlightTask<Object> active = existing != null ? existing : created;
 
         if (existing == null) {
-            created.workerFuture = HYBRID_EXECUTOR.submit(() -> {
+            created.workerFuture = SEARCH_EXECUTOR.submit(() -> {
                 try {
                     Object fetched = fetchTwcWeather(
                             cl, lat, lon, targetUnits, created.cancelled);
@@ -938,7 +948,7 @@ final class WeatherHybridHelper {
         InFlightTask<double[]> active = existing != null ? existing : created;
 
         if (existing == null) {
-            created.workerFuture = HYBRID_EXECUTOR.submit(() -> {
+            created.workerFuture = SEARCH_EXECUTOR.submit(() -> {
                 try {
                     double[] resolved = executeTwcSearchForCoords(
                             cl, cityName, stateName, created.cancelled);

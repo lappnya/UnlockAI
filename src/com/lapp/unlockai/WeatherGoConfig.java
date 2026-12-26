@@ -203,10 +203,11 @@ final class WeatherGoConfig {
             }
             return sSnapshot;
         }
-        if ((now - sLastRefreshElapsedMs) >= CONFIG_TTL_MS
-                && (sLastAttemptElapsedMs == 0L
-                        || (now - sLastAttemptElapsedMs) >= CONFIG_RETRY_BACKOFF_MS)) {
-            scheduleAsyncRefresh(ctx, false);
+        if (sLastRefreshElapsedMs == 0L || (now - sLastRefreshElapsedMs) >= CONFIG_TTL_MS) {
+            if (sLastAttemptElapsedMs == 0L
+                    || (now - sLastAttemptElapsedMs) >= CONFIG_RETRY_BACKOFF_MS) {
+                scheduleAsyncRefresh(ctx, false);
+            }
         }
         return sSnapshot;
     }
@@ -350,10 +351,12 @@ final class WeatherGoConfig {
             long now = SystemClock.elapsedRealtime();
             Snapshot prev = sSnapshot;
             if (!force) {
-                if (prev.loaded && (now - sLastRefreshElapsedMs) < CONFIG_TTL_MS) {
+                if (prev.loaded
+                        && sLastRefreshElapsedMs != 0L
+                        && (now - sLastRefreshElapsedMs) < CONFIG_TTL_MS) {
                     return;
                 }
-                if (!prev.loaded
+                if ((!prev.loaded || sLastRefreshElapsedMs == 0L)
                         && sLastAttemptElapsedMs != 0L
                         && (now - sLastAttemptElapsedMs) < CONFIG_RETRY_BACKOFF_MS) {
                     return;

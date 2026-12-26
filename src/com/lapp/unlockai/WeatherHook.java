@@ -644,12 +644,16 @@ public final class WeatherHook {
                             if (!snap.isActive() || !"HUA".equals(snap.cpType)) {
                                 return;
                             }
-                            if (snap.shouldEnableChinaHybrid() && isTwcCallerOnStack()) {
-                                return;
-                            }
                             Object res = param.getResult();
                             if (!(res instanceof String)) {
                                 return;
+                            }
+                            if (snap.shouldEnableChinaHybrid()) {
+                                String twcBase = WeatherHybridHelper.getTwcBaseUrl();
+                                if ((twcBase != null && twcBase.equals(res))
+                                        || isTwcCallerOnStack()) {
+                                    return;
+                                }
                             }
                             String huaBase = resolveHuaBaseUrl(cl);
                             if (huaBase == null || huaBase.isEmpty()) {

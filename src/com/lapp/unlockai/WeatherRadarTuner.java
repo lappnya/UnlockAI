@@ -224,9 +224,10 @@ final class WeatherRadarTuner {
         if (sHeadSupportState == HEAD_UNKNOWN) {
             int headCheck = probeHttpStatus(baseImg, true);
             if (headCheck < 0) {
+                long failNow = System.currentTimeMillis();
                 putLodCache(
                         productKey,
-                        new LodEntry(0, nowWallMs + FAILURE_COOLDOWN_MS, false, nowWallMs));
+                        new LodEntry(0, failNow + FAILURE_COOLDOWN_MS, false, failNow));
                 return;
             }
             if (headCheck == HttpURLConnection.HTTP_OK
