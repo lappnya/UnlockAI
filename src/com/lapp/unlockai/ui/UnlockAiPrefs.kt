@@ -229,48 +229,28 @@ enum class WeatherCpOption(
     }
 }
 
+/** One option per server. The code is the country reported to that server. */
 enum class NiceGalleryRegionOption(
     val code: String,
-    val label: String,
-    val description: String
+    val label: String
 ) {
-    US(
-        code = "US",
-        label = "美国（默认推荐）",
-        description = "强制指向美洲节点 scs-vision-use2.bixbyllm.com"
-    ),
-    GB(
-        code = "GB",
-        label = "英国",
-        description = "强制指向欧洲节点 scs-vision-euw1.bixbyllm.com"
-    ),
-    KR(
-        code = "KR",
-        label = "韩国",
-        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
-    ),
-    JP(
-        code = "JP",
-        label = "日本",
-        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
-    ),
-    SG(
-        code = "SG",
-        label = "新加坡",
-        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
-    ),
-    HK(
-        code = "HK",
-        label = "中国香港",
-        description = "强制指向亚洲节点 scs-vision-apne2.bixbyllm.com"
-    );
+    ASIA(code = "KR", label = "亚洲（默认）"),
+    AMERICAS(code = "US", label = "美洲"),
+    EUROPE(code = "GB", label = "欧洲");
 
     companion object {
+        /**
+         * Falls back to the default, which also covers JP, SG and HK. Earlier versions listed
+         * them, and they all used the server in Asia.
+         */
         fun fromCode(code: String?): NiceGalleryRegionOption {
-            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: US
+            return entries.firstOrNull { it.code == code?.uppercase() } ?: ASIA
         }
     }
 }
+
+/** Which server answered last, and the reply details as JSON. */
+class NiceGalleryConnectionRecord(val server: String, val time: Long, val detail: String)
 
 object UnlockAiPrefs {
 
@@ -290,8 +270,13 @@ object UnlockAiPrefs {
     private const val KEY_WEATHERGO_FULL_REGION = "weathergo_full_region"
     private const val KEY_WEATHERGO_WALLPAPER_PROBE = "weathergo_wallpaper_probe"
     private const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
+    private const val KEY_NICEGALLERY_OVERSEAS_EDIT = "nicegallery_overseas_edit"
     private const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
         "nicegallery_remove_visible_watermark"
+    private const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+    private const val KEY_NICEGALLERY_LAST_SERVER = "nicegallery_last_server_"
+    private const val KEY_NICEGALLERY_LAST_TIME = "nicegallery_last_time_"
+    private const val KEY_NICEGALLERY_LAST_DETAIL = "nicegallery_last_detail_"
     private const val KEY_CLOUD_PRIVACY_ACCEPTED = "cloud_privacy_accepted"
     private const val KEY_NOTISUM_MODEL_MODE = "notisum_model_mode"
     private const val KEY_NOTISUM_HYBRID_TIMEOUT_SEC = "notisum_hybrid_timeout_sec"
@@ -576,12 +561,22 @@ object UnlockAiPrefs {
 
     fun getNiceGalleryRegionOption(context: Context): NiceGalleryRegionOption {
         return NiceGalleryRegionOption.fromCode(
-            prefs(context).getString(KEY_NICEGALLERY_COUNTRY_ISO, NiceGalleryRegionOption.US.code)
+            prefs(context).getString(KEY_NICEGALLERY_COUNTRY_ISO, null)
         )
     }
 
     fun setNiceGalleryRegionOption(context: Context, option: NiceGalleryRegionOption) {
         prefs(context).edit().putString(KEY_NICEGALLERY_COUNTRY_ISO, option.code).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
+    /** On by default, because the master switch alone used to turn this on. */
+    fun isNiceGalleryOverseasEditEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_NICEGALLERY_OVERSEAS_EDIT, true)
+    }
+
+    fun setNiceGalleryOverseasEditEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NICEGALLERY_OVERSEAS_EDIT, enabled).apply()
         notifyNiceGalleryConfigChanged(context)
     }
 
@@ -591,6 +586,41 @@ object UnlockAiPrefs {
 
     fun setNiceGalleryRemoveVisibleWatermarkEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK, enabled).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
+    /** Keeps which server answered last, apart for the styles and the other editing tools. */
+    fun recordNiceGalleryConnection(
+        context: Context,
+        styles: Boolean,
+        server: String,
+        detail: String
+    ) {
+        val kind = if (styles) "styles" else "edit"
+        prefs(context).edit()
+            .putString(KEY_NICEGALLERY_LAST_SERVER + kind, server)
+            .putLong(KEY_NICEGALLERY_LAST_TIME + kind, System.currentTimeMillis())
+            .putString(KEY_NICEGALLERY_LAST_DETAIL + kind, detail)
+            .apply()
+    }
+
+    /** The latest reply, or null before the first one. */
+    fun getNiceGalleryConnection(context: Context, styles: Boolean): NiceGalleryConnectionRecord? {
+        val kind = if (styles) "styles" else "edit"
+        val server = prefs(context).getString(KEY_NICEGALLERY_LAST_SERVER + kind, null) ?: return null
+        return NiceGalleryConnectionRecord(
+            server = server,
+            time = prefs(context).getLong(KEY_NICEGALLERY_LAST_TIME + kind, 0L),
+            detail = prefs(context).getString(KEY_NICEGALLERY_LAST_DETAIL + kind, null).orEmpty()
+        )
+    }
+
+    fun isNiceGalleryGlobalStylesEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_NICEGALLERY_GLOBAL_STYLES, false)
+    }
+
+    fun setNiceGalleryGlobalStylesEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NICEGALLERY_GLOBAL_STYLES, enabled).apply()
         notifyNiceGalleryConfigChanged(context)
     }
 

@@ -63,8 +63,8 @@ object ModuleRegistry {
         UnlockModule(
             id = ModuleId.NICEGALLERY,
             title = "NiceGallery",
-            subtitle = "图片编辑器海外云端 AI 服务商",
-            shortSummary = "海外 AI 修图",
+            subtitle = "图片编辑器外版 AI 修图与风格",
+            shortSummary = "外版 AI 修图",
             badgeText = "已就绪",
             isCompleted = true,
             iconRes = R.drawable.ic_circle_nicegallery

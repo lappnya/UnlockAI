@@ -17,7 +17,7 @@
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
 | **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
 | **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，手动刷新超时若仍有 15 分钟内有效缓存则优先回退保留卡片；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
-| **NiceGallery** | 图片编辑器海外云端 AI 服务商与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选区域全球节点（默认 **美国 `US` → 美洲 `use2`**，英国 `GB` → 欧洲 `euw1`，韩/日/新/港 → 亚洲 `apne2`），自动清理国行/海外旧缓存，关开关即一键恢复国行原厂；另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
+| **NiceGallery** | 图片编辑器外版 AI 修图、外版 AI 风格与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
 
 ---
 
@@ -46,6 +46,7 @@
 | `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（实验性天气壁纸） |
 | `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（实验性天气壁纸） |
 | `com.sec.android.mimage.photoretouching` | 三星图片编辑器 | NiceGallery |
+| `com.samsung.android.visual.cloudcore` | Samsung Visual Cloud Core | NiceGallery（仅「外版 AI 风格」需要） |
 
 ---
 
@@ -171,25 +172,37 @@ flowchart LR
     W3 --> W3c["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过 visionlvm 下载弹窗 (不支持 AI 照片重绘)"]
 ```
 
-### 5. NiceGallery（图片编辑器海外云端 AI 与去可见水印）
+### 5. NiceGallery（图片编辑器外版 AI 修图、外版 AI 风格与去可见水印）
 
 ```mermaid
 flowchart LR
     NG["NiceGallery 图片编辑器模块 (仅主进程 com.sec.android.mimage.photoretouching)"]
 
     NG --> N1["配置同步与缓存管理"]
-    N1 --> N1a["Application.onCreate 前置读私有缓存, 缺失 250ms 限时后台拉取, 监听 /nicegallery (5m TTL 异步刷新)"]
+    N1 --> N1a["Application.onCreate 前置读私有缓存, 并在 250ms 内限时同步最新设置, 监听 /nicegallery (5m TTL 异步刷新)"]
     N1 --> N1b["三态自动清缓存: 开启清国行 / 换地区或集群不符重拉 / 关闭清海外自动恢复国行原厂"]
+    N1 --> N1c["NiceGalleryLink: 应答设置页的作用域检测, 未加载模块时设置页提示未生效"]
+    N1 --> N1d["NiceGalleryConnection: 服务器返回结果后记录实际连接的服务器、模型代号与耗时, 仅存本机, 不含图片内容"]
 
     NG --> N2["地区身份改写与节点强制锁定"]
-    N2 --> N2a["SemSystemProperties.getCountryIso 与 ro.csc.countryiso_code 改为所选国家 (默认 US)"]
+    N2 --> N2a["SemSystemProperties.getCountryIso 与 ro.csc.countryiso_code 改为所选服务器对应的国家 (默认 KR)"]
     N2 --> N2b["DeviceUtils.setMcc 与 setNetworkCountryCode 同步改写 SIM 与驻网国家头"]
     N2 --> N2c["SCSConfiguration / SCSLLMConfiguration setConfigServer 防国行 MapProvider 覆盖为国内地址"]
-    N2 --> N2d["getServerTarget / saveSCSEndpoint 强制锁定集群 (US -> use2, GB -> euw1, KR/JP/SG/HK -> apne2)"]
+    N2 --> N2d["getServerTarget / saveSCSEndpoint 强制锁定集群 (US -> use2, GB -> euw1, KR -> apne2)"]
 
     NG --> N3["去除 AI 编辑可见水印 (可选, 默认关)"]
     N3 --> N3a["NiceGalleryDexResolver: 双日志锚点 + 静态方法签名定位绘制方法并缓存 (无盲猜兜底)"]
     N3 --> N3b["开关开启时仅跳过左下角可见水印绘制, 完整保留隐形水印、C2PA 元数据与普通相机/相框水印"]
+
+    NG --> N4["手绘创作与重新生成 (跟随外版 AI 修图开关, 默认开)"]
+    N4 --> N4a["NiceGalleryDexResolver: 按字符串与调用结构定位国行判断方法, 任一锚点缺失则整体不启用"]
+    N4 --> N4b["按调用方放行, 不改全局国行判断, 保留 AI 生成标识; 开关状态在编辑器进程启动时确定, 之后切换则在编辑器关闭时结束其进程"]
+
+    NG --> N5["外版 AI 风格 (单独开关, 默认关)"]
+    N5 --> N5a["人像菜单与风格 ID 换成外版, 照片与宠物风格 ID 逐项对应到外版"]
+    N5 --> N5b["com.samsung.android.visual.cloudcore · NiceGalleryCloudCoreHook"]
+    N5b --> N5c["NiceGalleryLink: 编辑器启动时告知所用风格版本, 收到应答才启用外版 (未勾选作用域则保持国行)"]
+    N5b --> N5d["每次请求前读取所选服务器, 改写国家码并锁定集群; 编辑器恢复国行后丢弃海外节点, 由系统重新获取国行节点"]
 ```
 
 ---

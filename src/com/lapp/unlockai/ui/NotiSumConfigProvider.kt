@@ -68,14 +68,37 @@ class NotiSumConfigProvider : ContentProvider() {
 
             METHOD_GET_NICEGALLERY_CONFIG -> {
                 val region = UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
+                // The hooks get what is in effect, so only this place combines the master switch.
+                val module = UnlockAiPrefs.isNiceGalleryEnabled(ctx)
                 Bundle().apply {
-                    putBoolean(KEY_ENABLED, UnlockAiPrefs.isNiceGalleryEnabled(ctx))
+                    putBoolean(
+                        KEY_ENABLED,
+                        module && UnlockAiPrefs.isNiceGalleryOverseasEditEnabled(ctx)
+                    )
                     putString(KEY_NICEGALLERY_COUNTRY_ISO, region.code)
                     putBoolean(
                         KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK,
-                        UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
+                        module && UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
+                    )
+                    putBoolean(
+                        KEY_NICEGALLERY_GLOBAL_STYLES,
+                        module && UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)
                     )
                 }
+            }
+
+            METHOD_REPORT_NICEGALLERY_CONNECTION -> {
+                val server = extras?.getString(KEY_NICEGALLERY_SERVER)
+                if (!server.isNullOrBlank() && UnlockAiPrefs.isNiceGalleryEnabled(ctx)) {
+                    val callers = ctx.packageManager.getPackagesForUid(Binder.getCallingUid())
+                    UnlockAiPrefs.recordNiceGalleryConnection(
+                        ctx,
+                        styles = callers?.contains(PACKAGE_CLOUD_CORE) == true,
+                        server = server.take(100),
+                        detail = extras.getString(KEY_NICEGALLERY_DETAIL).orEmpty().take(4000)
+                    )
+                }
+                Bundle()
             }
 
             METHOD_HEALTHIN_GENERATE -> handleHealthInGenerate(ctx, extras)
@@ -261,7 +284,8 @@ class NotiSumConfigProvider : ContentProvider() {
             ) {
                 return
             }
-            if (method == METHOD_GET_NICEGALLERY_CONFIG &&
+            if ((method == METHOD_GET_NICEGALLERY_CONFIG ||
+                    method == METHOD_REPORT_NICEGALLERY_CONNECTION) &&
                 pkgs.any { it in NICEGALLERY_ALLOWED_PACKAGES }
             ) {
                 return
@@ -282,6 +306,7 @@ class NotiSumConfigProvider : ContentProvider() {
         const val METHOD_GET_ASKAI_CONFIG = "get_askai_config"
         const val METHOD_GET_WEATHERGO_CONFIG = "get_weathergo_config"
         const val METHOD_GET_NICEGALLERY_CONFIG = "get_nicegallery_config"
+        const val METHOD_REPORT_NICEGALLERY_CONNECTION = "report_nicegallery_connection"
         const val METHOD_HEALTHIN_GENERATE = "healthin_generate"
         const val METHOD_SUMMARIZE_REMOTE = "summarize_remote"
 
@@ -299,6 +324,9 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_NICEGALLERY_COUNTRY_ISO = "nicegallery_country_iso"
         const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
             "nicegallery_remove_visible_watermark"
+        const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+        const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
+        const val KEY_NICEGALLERY_DETAIL = "nicegallery_detail"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"
         const val KEY_COOLDOWN_SEC = "cooldown_sec"
         const val KEY_SINGLE_MIN_CHARS = "single_min_chars"
@@ -341,8 +369,10 @@ class NotiSumConfigProvider : ContentProvider() {
             "com.samsung.android.wallpaper.live"
         )
 
+        private const val PACKAGE_CLOUD_CORE = "com.samsung.android.visual.cloudcore"
         private val NICEGALLERY_ALLOWED_PACKAGES = setOf(
-            "com.sec.android.mimage.photoretouching"
+            "com.sec.android.mimage.photoretouching",
+            PACKAGE_CLOUD_CORE
         )
     }
 }

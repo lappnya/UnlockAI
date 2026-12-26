@@ -9,20 +9,24 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
  * Resolves R8-obfuscated Photo Editor (com.sec.android.mimage.photoretouching)
- * visible AI watermark drawing method dynamically via stable DEX string anchors
- * and exact static method signature, with per-APK-build disk caching.
+ * visible AI watermark drawing method and China-build feature gates dynamically via
+ * stable DEX string anchors, call structure and exact static method signatures, with
+ * per-APK-build disk caching.
  * Deliberately uses NO blind hardcoded fallback so updates either adapt automatically
  * or skip safely without hijacking unrelated methods.
  */
@@ -31,7 +35,7 @@ final class NiceGalleryDexResolver {
     private static final String CACHE_REL_PATH = "cache/unlockai_nicegallery_anchors.properties";
     private static final String KEY_APK_STAMP = "apk_stamp";
     private static final String KEY_SCHEMA_VER = "schema_ver";
-    private static final String SCHEMA_VER = "1";
+    private static final String SCHEMA_VER = "3";
 
     private static final String ANCHOR_GET_WATERMARK_BITMAP =
             "getWatermarkBitmap : requiredSize = ";
@@ -43,9 +47,35 @@ final class NiceGalleryDexResolver {
             ANCHOR_SAVE_WATERMARK
     };
 
+    /** Build.PRODUCT suffixes checked together only by the "is China build" gate. */
+    private static final String[] CHINA_PRODUCT_SUFFIXES = {"zc", "zm", "zcx", "zcw", "ctcx"};
+    private static final String ANCHOR_PORTRAIT_GENERATOR = "runGenStyleStudio type : ";
+    private static final String ANCHOR_CHINA_PORTRAIT_ID = "chn_mt_hsch";
+    private static final String ANCHOR_GLOBAL_PORTRAIT_MENU = "k_pop_star";
+    private static final String SPEC_SEPARATOR = "|";
+    /** ART inlines up to 32 code units by default. The margin allows for vendor tuning. */
+    private static final int MAX_INLINE_UNITS = 64;
+
     static final class Anchors {
         String visibleWatermarkClass = "";
         String visibleWatermarkMethod = "";
+
+        /** Class holding the ()Z feature gates, and the gate names inside it. */
+        String gateClass = "";
+        String isChinaMethod = "";
+        String isNotChinaMethod = "";
+        String sketchMethod = "";
+        /** Method specs in the form class#name(params)return. */
+        String portraitGenerator = "";
+        String portraitMenu = "";
+        String portraitIdAssigner = "";
+        List<String> isChinaCallers = Collections.emptyList();
+        List<String> isNotChinaCallers = Collections.emptyList();
+        /** Every method that may have a hooked gate inlined into its compiled code. */
+        List<String> deoptimizeTargets = Collections.emptyList();
+        /** Why each feature was rejected. Empty when it resolved. */
+        String creativeProblem = "";
+        String styleProblem = "";
 
         boolean cacheHit = false;
         long resolveElapsedMs = 0L;
@@ -54,18 +84,71 @@ final class NiceGalleryDexResolver {
             return !visibleWatermarkClass.isEmpty() && !visibleWatermarkMethod.isEmpty();
         }
 
+        private boolean hasCommonGates() {
+            return !gateClass.isEmpty()
+                    && !isChinaMethod.isEmpty()
+                    && !isNotChinaMethod.isEmpty()
+                    && isNotChinaCallers.contains(portraitGenerator);
+        }
+
+        /** Sketch input and regeneration. */
+        boolean hasCreativeGates() {
+            return hasCommonGates() && !sketchMethod.isEmpty();
+        }
+
+        /** Global portrait, photo and pet styles. */
+        boolean hasStyleGates() {
+            return hasCommonGates()
+                    && !portraitIdAssigner.isEmpty()
+                    && isChinaCallers.contains(portraitMenu);
+        }
+
         Properties toProperties(String apkStamp) {
             Properties p = new Properties();
             p.setProperty(KEY_SCHEMA_VER, SCHEMA_VER);
             p.setProperty(KEY_APK_STAMP, apkStamp);
             p.setProperty("visibleWatermarkClass", visibleWatermarkClass);
             p.setProperty("visibleWatermarkMethod", visibleWatermarkMethod);
+            p.setProperty("gateClass", gateClass);
+            p.setProperty("isChinaMethod", isChinaMethod);
+            p.setProperty("isNotChinaMethod", isNotChinaMethod);
+            p.setProperty("sketchMethod", sketchMethod);
+            p.setProperty("portraitGenerator", portraitGenerator);
+            p.setProperty("portraitMenu", portraitMenu);
+            p.setProperty("portraitIdAssigner", portraitIdAssigner);
+            p.setProperty("isChinaCallers", String.join(SPEC_SEPARATOR, isChinaCallers));
+            p.setProperty("isNotChinaCallers", String.join(SPEC_SEPARATOR, isNotChinaCallers));
+            p.setProperty("deoptimizeTargets", String.join(SPEC_SEPARATOR, deoptimizeTargets));
+            p.setProperty("creativeProblem", creativeProblem);
+            p.setProperty("styleProblem", styleProblem);
             return p;
         }
 
         void loadFrom(Properties p) {
             visibleWatermarkClass = getOrEmpty(p, "visibleWatermarkClass");
             visibleWatermarkMethod = getOrEmpty(p, "visibleWatermarkMethod");
+            gateClass = getOrEmpty(p, "gateClass");
+            isChinaMethod = getOrEmpty(p, "isChinaMethod");
+            isNotChinaMethod = getOrEmpty(p, "isNotChinaMethod");
+            sketchMethod = getOrEmpty(p, "sketchMethod");
+            portraitGenerator = getOrEmpty(p, "portraitGenerator");
+            portraitMenu = getOrEmpty(p, "portraitMenu");
+            portraitIdAssigner = getOrEmpty(p, "portraitIdAssigner");
+            isChinaCallers = splitSpecs(getOrEmpty(p, "isChinaCallers"));
+            isNotChinaCallers = splitSpecs(getOrEmpty(p, "isNotChinaCallers"));
+            deoptimizeTargets = splitSpecs(getOrEmpty(p, "deoptimizeTargets"));
+            creativeProblem = getOrEmpty(p, "creativeProblem");
+            styleProblem = getOrEmpty(p, "styleProblem");
+        }
+
+        private static List<String> splitSpecs(String joined) {
+            List<String> specs = new ArrayList<>();
+            for (String spec : joined.split(Pattern.quote(SPEC_SEPARATOR))) {
+                if (!spec.isEmpty()) {
+                    specs.add(spec);
+                }
+            }
+            return specs;
         }
 
         private static String getOrEmpty(Properties p, String key) {
@@ -77,9 +160,24 @@ final class NiceGalleryDexResolver {
             String wmDesc = hasVisibleWatermark()
                     ? (visibleWatermarkClass + "." + visibleWatermarkMethod)
                     : "<missing>";
+            String gateDesc = hasCommonGates()
+                    ? (gateClass + "[isChina=" + isChinaMethod
+                            + ", isNotChina=" + isNotChinaMethod
+                            + ", sketch=" + sketchMethod
+                            + "], callers=" + isChinaCallers.size()
+                            + "/" + isNotChinaCallers.size()
+                            + "/" + deoptimizeTargets.size())
+                    : "<missing>";
             return "cacheHit=" + cacheHit
                     + ", elapsed=" + resolveElapsedMs + "ms"
-                    + ", visibleWatermark=" + wmDesc;
+                    + ", visibleWatermark=" + wmDesc
+                    + ", gates=" + gateDesc
+                    + ", creative=" + (hasCreativeGates() ? "ok" : "<" + creativeProblem + ">")
+                    + ", styles=" + (hasStyleGates()
+                            ? "ok[" + callerKey(portraitGenerator)
+                                    + ", " + callerKey(portraitMenu)
+                                    + ", " + callerKey(portraitIdAssigner) + "]"
+                            : "<" + styleProblem + ">");
         }
     }
 
@@ -116,6 +214,7 @@ final class NiceGalleryDexResolver {
                 anchors.visibleWatermarkClass = acc.visibleWatermarkClass;
                 anchors.visibleWatermarkMethod = acc.visibleWatermarkMethod;
             }
+            resolveGates(apkPaths, anchors);
             if (cacheFile != null && !apkStamp.isEmpty()) {
                 writeCacheQuietly(cacheFile, apkStamp, anchors);
             }
@@ -344,6 +443,452 @@ final class NiceGalleryDexResolver {
                 }
             }
         }
+    }
+
+    /** Strips the parameters and return type from a method spec. */
+    static String callerKey(String spec) {
+        int open = spec.indexOf('(');
+        return open < 0 ? spec : spec.substring(0, open);
+    }
+
+    /**
+     * Resolves the feature gates. The first pass finds the gate class from the China product
+     * suffixes, then classifies its short ()Z methods by call structure. Later passes collect
+     * the callers, which the hook deoptimizes because these gates are easily inlined.
+     */
+    static void resolveGates(List<String> apkPaths, Anchors out) {
+        GateScan scan = new GateScan();
+        List<DexTables> dexes = readDexes(apkPaths);
+        for (DexTables dex : dexes) {
+            scanGates(dex, scan);
+        }
+        String common = firstProblem(
+                notSingle("isChina", scan.isChinaMethods),
+                notSingle("isNotChina", scan.isNotChinaMethods),
+                notSingle("portraitGenerator", scan.portraitGenerators));
+        if (!common.isEmpty()) {
+            out.creativeProblem = common;
+            out.styleProblem = common;
+            return;
+        }
+
+        String gateClass = descriptorToJavaName(scan.gateClassDescs.get(0));
+        String isChina = gateClass + "#" + scan.isChinaMethods.get(0) + "()Z";
+        String isNotChina = gateClass + "#" + scan.isNotChinaMethods.get(0) + "()Z";
+        String portraitGenerator = scan.portraitGenerators.get(0);
+        Set<String> isNotChinaCallers = new LinkedHashSet<>();
+        Set<String> deoptimizeTargets = new LinkedHashSet<>(
+                inliningCallers(dexes, isNotChina, isNotChinaCallers));
+        if (!isOnlyCallerOfItsName(portraitGenerator, isNotChinaCallers)) {
+            out.creativeProblem = "portraitGenerator is not a distinct isNotChina caller";
+            out.styleProblem = out.creativeProblem;
+            return;
+        }
+        out.gateClass = gateClass;
+        out.isChinaMethod = scan.isChinaMethods.get(0);
+        out.isNotChinaMethod = scan.isNotChinaMethods.get(0);
+        out.portraitGenerator = portraitGenerator;
+        out.isNotChinaCallers = new ArrayList<>(isNotChinaCallers);
+
+        out.creativeProblem = notSingle("sketch", scan.sketchMethods);
+        if (out.creativeProblem.isEmpty()) {
+            out.sketchMethod = scan.sketchMethods.get(0);
+            deoptimizeTargets.addAll(inliningCallers(
+                    dexes, gateClass + "#" + out.sketchMethod + "()Z", new LinkedHashSet<>()));
+        }
+
+        Set<String> isChinaCallers = callersOf(
+                dexes, Collections.singleton(isChina), new LinkedHashSet<>());
+        List<String> menus = findPortraitMenus(dexes, isChina, scan.globalMenuClasses);
+        out.styleProblem = firstProblem(
+                notSingle("portraitIdAssigner", scan.portraitIdAssigners),
+                notSingle("portraitMenu", menus),
+                menus.size() != 1 || isOnlyCallerOfItsName(menus.get(0), isChinaCallers)
+                        ? "" : "portraitMenu is overloaded");
+        if (out.styleProblem.isEmpty()) {
+            out.portraitIdAssigner = scan.portraitIdAssigners.get(0);
+            out.portraitMenu = menus.get(0);
+            out.isChinaCallers = new ArrayList<>(isChinaCallers);
+            deoptimizeTargets.add(out.portraitMenu);
+        }
+        out.deoptimizeTargets = new ArrayList<>(deoptimizeTargets);
+    }
+
+    private static final class GateScan {
+        final List<String> gateClassDescs = new ArrayList<>();
+        final List<String> isChinaMethods = new ArrayList<>();
+        final List<String> isNotChinaMethods = new ArrayList<>();
+        final List<String> sketchMethods = new ArrayList<>();
+        final List<String> portraitGenerators = new ArrayList<>();
+        final List<String> portraitIdAssigners = new ArrayList<>();
+        final Set<String> globalMenuClasses = new HashSet<>();
+    }
+
+    /** A stack trace names no parameters, so overloads that also ask the gate look the same. */
+    private static boolean isOnlyCallerOfItsName(String spec, Set<String> callers) {
+        int sameName = 0;
+        for (String caller : callers) {
+            if (callerKey(caller).equals(callerKey(spec))) {
+                sameName++;
+            }
+        }
+        return sameName == 1 && callers.contains(spec);
+    }
+
+    private static String notSingle(String name, List<String> matches) {
+        return matches.size() == 1 ? "" : name + " matches=" + matches.size();
+    }
+
+    private static String firstProblem(String... problems) {
+        for (String problem : problems) {
+            if (!problem.isEmpty()) {
+                return problem;
+            }
+        }
+        return "";
+    }
+
+    private interface MethodVisitor {
+        void visit(String classDesc, int methodIdx, boolean isStatic, int codeOff);
+    }
+
+    /** Header offsets of one DEX file, so scans do not pass ten table arguments around. */
+    private static final class DexTables {
+        final byte[] dex;
+        final int stringIdsSize;
+        final int stringIdsOff;
+        final int typeIdsSize;
+        final int typeIdsOff;
+        final int protoIdsSize;
+        final int protoIdsOff;
+        final int methodIdsSize;
+        final int methodIdsOff;
+        final int classDefsSize;
+        final int classDefsOff;
+        final Map<Integer, String> typeCache = new HashMap<>();
+
+        DexTables(byte[] dex) {
+            this.dex = dex;
+            stringIdsSize = readU32(dex, 56);
+            stringIdsOff = readU32(dex, 60);
+            typeIdsSize = readU32(dex, 64);
+            typeIdsOff = readU32(dex, 68);
+            protoIdsSize = readU32(dex, 72);
+            protoIdsOff = readU32(dex, 76);
+            methodIdsSize = readU32(dex, 88);
+            methodIdsOff = readU32(dex, 92);
+            classDefsSize = readU32(dex, 96);
+            classDefsOff = readU32(dex, 100);
+        }
+
+        int findString(String value) {
+            return binarySearchString(dex, stringIdsSize, stringIdsOff, value);
+        }
+
+        String type(int typeIdx) {
+            return resolveTypeDescriptor(dex, typeIdsSize, typeIdsOff,
+                    stringIdsSize, stringIdsOff, typeIdx, typeCache);
+        }
+
+        /** Returns {name, return type, (params)}. */
+        String[] signature(int methodIdx) {
+            return resolveMethodNameAndProto(dex, methodIdsSize, methodIdsOff,
+                    protoIdsSize, protoIdsOff, typeIdsSize, typeIdsOff,
+                    stringIdsSize, stringIdsOff, methodIdx, typeCache);
+        }
+
+        /** Indexes under which this DEX refers to any of the given method specs. */
+        Set<Integer> findMethods(Set<String> specs) {
+            Set<String> classNames = new HashSet<>();
+            for (String spec : specs) {
+                classNames.add(spec.substring(0, spec.indexOf('#')));
+            }
+            Set<Integer> typeIdx = new HashSet<>();
+            for (int i = 0; i < typeIdsSize; i++) {
+                String desc = type(i);
+                if (desc != null && classNames.contains(descriptorToJavaName(desc))) {
+                    typeIdx.add(i);
+                }
+            }
+            Set<Integer> found = new HashSet<>();
+            for (int i = 0; i < methodIdsSize && !typeIdx.isEmpty(); i++) {
+                int classIdx = readU16(dex, methodIdsOff + i * 8);
+                if (typeIdx.contains(classIdx)
+                        && specs.contains(methodSpec(type(classIdx), signature(i)))) {
+                    found.add(i);
+                }
+            }
+            return found;
+        }
+    }
+
+    private static boolean isBooleanGetter(String[] sig) {
+        return "Z".equals(sig[1]) && "()".equals(sig[2]);
+    }
+
+    /** Keeps the DEX files in memory for the few passes made here, once per app update. */
+    private static List<DexTables> readDexes(List<String> apkPaths) {
+        List<DexTables> dexes = new ArrayList<>();
+        for (String path : apkPaths) {
+            try (ZipFile zip = new ZipFile(path)) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (name == null || !name.startsWith("classes") || !name.endsWith(".dex")) {
+                        continue;
+                    }
+                    byte[] dex = readEntryBytes(zip, entry);
+                    if (dex != null && dex.length >= 112
+                            && dex[0] == 'd' && dex[1] == 'e' && dex[2] == 'x' && dex[3] == '\n') {
+                        dexes.add(new DexTables(dex));
+                    }
+                }
+            } catch (java.io.IOException e) {
+                // An unread DEX could hide a second match or a caller, so give up entirely.
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        return dexes;
+    }
+
+    private static void scanGates(DexTables t, GateScan out) {
+        int portraitString = t.findString(ANCHOR_PORTRAIT_GENERATOR);
+        int chinaIdString = t.findString(ANCHOR_CHINA_PORTRAIT_ID);
+        int globalMenuString = t.findString(ANCHOR_GLOBAL_PORTRAIT_MENU);
+        Set<Integer> suffixes = new HashSet<>();
+        for (String suffix : CHINA_PRODUCT_SUFFIXES) {
+            int idx = t.findString(suffix);
+            if (idx >= 0) {
+                suffixes.add(idx);
+            }
+        }
+        boolean mayHoldGate = suffixes.size() == CHINA_PRODUCT_SUFFIXES.length;
+        if (portraitString < 0 && chinaIdString < 0 && globalMenuString < 0 && !mayHoldGate) {
+            return;
+        }
+
+        List<int[]> chinaGates = new ArrayList<>();
+        forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
+            Set<Integer> strings = new HashSet<>();
+            readBody(t.dex, codeOff, strings, null, null);
+            if (strings.isEmpty()) {
+                return;
+            }
+            if (strings.contains(portraitString)) {
+                out.portraitGenerators.add(methodSpec(classDesc, t.signature(methodIdx)));
+            }
+            if (strings.contains(globalMenuString)) {
+                out.globalMenuClasses.add(classDesc);
+            }
+            if (isStatic && strings.contains(chinaIdString)) {
+                String[] sig = t.signature(methodIdx);
+                if ("V".equals(sig[1]) && "()".equals(sig[2]) && !"<clinit>".equals(sig[0])) {
+                    out.portraitIdAssigners.add(methodSpec(classDesc, sig));
+                }
+            }
+            if (mayHoldGate && isStatic && strings.containsAll(suffixes)) {
+                String[] sig = t.signature(methodIdx);
+                if (sig != null && isBooleanGetter(sig)) {
+                    out.gateClassDescs.add(classDesc);
+                    out.isChinaMethods.add(sig[0]);
+                    chinaGates.add(new int[] {methodIdx});
+                }
+            }
+        });
+        if (chinaGates.size() != 1) {
+            return;
+        }
+
+        int isChinaIdx = chinaGates.get(0)[0];
+        String gateDesc = out.gateClassDescs.get(out.gateClassDescs.size() - 1);
+        forEachMethod(t, gateDesc, (classDesc, methodIdx, isStatic, codeOff) -> {
+            String[] sig = t.signature(methodIdx);
+            if (!isStatic || methodIdx == isChinaIdx || sig == null || !isBooleanGetter(sig)) {
+                return;
+            }
+            List<Integer> calls = new ArrayList<>();
+            boolean readsField = readBody(t.dex, codeOff, null, calls, null);
+            if (calls.size() == 1 && calls.get(0) == isChinaIdx) {
+                out.isNotChinaMethods.add(sig[0]);
+            } else if (calls.size() == 2 && calls.get(1) == isChinaIdx && !readsField) {
+                out.sketchMethods.add(sig[0]);
+            }
+        });
+    }
+
+    /**
+     * Finds the methods whose compiled code may contain a gate. ART can inline a short caller
+     * together with the gate inside it, so the callers of short callers are followed as well.
+     */
+    private static Set<String> inliningCallers(
+            List<DexTables> dexes, String gate, Set<String> directOut) {
+        Set<String> shortCallers = new LinkedHashSet<>();
+        directOut.addAll(callersOf(dexes, Collections.singleton(gate), shortCallers));
+        Set<String> all = new LinkedHashSet<>(directOut);
+        while (!shortCallers.isEmpty()) {
+            Set<String> next = new LinkedHashSet<>();
+            Set<String> found = callersOf(dexes, shortCallers, next);
+            next.removeAll(all);
+            all.addAll(found);
+            shortCallers = next;
+        }
+        return all;
+    }
+
+    /** Returns the direct callers of the targets, and adds those short enough to be inlined. */
+    private static Set<String> callersOf(
+            List<DexTables> dexes, Set<String> targets, Set<String> shortOut) {
+        Set<String> callers = new LinkedHashSet<>();
+        for (DexTables t : dexes) {
+            Set<Integer> targetIdx = t.findMethods(targets);
+            if (targetIdx.isEmpty()) {
+                continue;
+            }
+            List<Integer> calls = new ArrayList<>();
+            forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
+                calls.clear();
+                readBody(t.dex, codeOff, null, calls, null);
+                if (Collections.disjoint(calls, targetIdx)) {
+                    return;
+                }
+                String spec = methodSpec(classDesc, t.signature(methodIdx));
+                callers.add(spec);
+                if (readU32(t.dex, codeOff + 12) <= MAX_INLINE_UNITS) {
+                    shortOut.add(spec);
+                }
+            });
+        }
+        return callers;
+    }
+
+    /** Finds constructors that ask isChina and create the class listing the global styles. */
+    private static List<String> findPortraitMenus(
+            List<DexTables> dexes, String isChina, Set<String> globalMenuClasses) {
+        List<String> menus = new ArrayList<>();
+        for (DexTables t : dexes) {
+            Set<Integer> isChinaIdx = t.findMethods(Collections.singleton(isChina));
+            if (isChinaIdx.isEmpty()) {
+                continue;
+            }
+            forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
+                List<Integer> calls = new ArrayList<>();
+                Set<Integer> created = new HashSet<>();
+                readBody(t.dex, codeOff, null, calls, created);
+                if (isStatic || Collections.disjoint(calls, isChinaIdx)) {
+                    return;
+                }
+                String[] sig = t.signature(methodIdx);
+                if (!"<init>".equals(sig[0])) {
+                    return;
+                }
+                for (int typeIdx : created) {
+                    if (globalMenuClasses.contains(t.type(typeIdx))) {
+                        menus.add(methodSpec(classDesc, sig));
+                        return;
+                    }
+                }
+            });
+        }
+        return menus;
+    }
+
+    private static String methodSpec(String classDesc, String[] sig) {
+        return descriptorToJavaName(classDesc) + "#" + sig[0] + sig[2] + sig[1];
+    }
+
+    /** Visits every method with a body, limited to one class when onlyClassDesc is not null. */
+    private static void forEachMethod(DexTables t, String onlyClassDesc, MethodVisitor visitor) {
+        byte[] dex = t.dex;
+        int[] uleb = new int[2];
+        for (int i = 0; i < t.classDefsSize; i++) {
+            int defOff = t.classDefsOff + i * 32;
+            int classDataOff = readU32(dex, defOff + 24);
+            if (classDataOff == 0) {
+                continue;
+            }
+            String classDesc = t.type(readU32(dex, defOff));
+            if (classDesc == null
+                    || (onlyClassDesc != null && !onlyClassDesc.equals(classDesc))) {
+                continue;
+            }
+            int pos = readUleb128(dex, classDataOff, uleb);
+            int fieldCount = uleb[0];
+            pos = readUleb128(dex, pos, uleb);
+            fieldCount += uleb[0];
+            pos = readUleb128(dex, pos, uleb);
+            int directCount = uleb[0];
+            pos = readUleb128(dex, pos, uleb);
+            int methodCount = directCount + uleb[0];
+            for (int f = 0; f < fieldCount * 2; f++) {
+                pos = readUleb128(dex, pos, uleb);
+            }
+            int methodIdx = 0;
+            for (int m = 0; m < methodCount; m++) {
+                if (m == directCount) {
+                    methodIdx = 0;
+                }
+                pos = readUleb128(dex, pos, uleb);
+                methodIdx += uleb[0];
+                pos = readUleb128(dex, pos, uleb);
+                boolean isStatic = (uleb[0] & 0x0008) != 0;
+                pos = readUleb128(dex, pos, uleb);
+                if (uleb[0] != 0) {
+                    visitor.visit(classDesc, methodIdx, isStatic, uleb[0]);
+                }
+            }
+        }
+    }
+
+    /**
+     * Collects the strings, called methods and created types of one method body, as indexes in
+     * bytecode order. Any output may be null.
+     * Returns whether the body reads a field.
+     */
+    private static boolean readBody(
+            byte[] dex,
+            int codeOff,
+            Set<Integer> stringsOut,
+            List<Integer> callsOut,
+            Set<Integer> createdOut
+    ) {
+        boolean readsField = false;
+        int size = readU32(dex, codeOff + 12);
+        int base = codeOff + 16;
+        int pc = 0;
+        while (pc < size) {
+            int unit = readU16(dex, base + pc * 2);
+            int op = unit & 0xFF;
+            if (unit == 0x0100) {
+                pc += 4 + readU16(dex, base + (pc + 1) * 2) * 2;
+                continue;
+            }
+            if (unit == 0x0200) {
+                pc += 2 + readU16(dex, base + (pc + 1) * 2) * 4;
+                continue;
+            }
+            if (unit == 0x0300) {
+                int width = readU16(dex, base + (pc + 1) * 2);
+                int count = readU32(dex, base + (pc + 2) * 2);
+                pc += 4 + (width * count + 1) / 2;
+                continue;
+            }
+            if (op == 0x1A && stringsOut != null) {
+                stringsOut.add(readU16(dex, base + (pc + 1) * 2));
+            } else if (op == 0x1B && stringsOut != null) {
+                stringsOut.add(readU32(dex, base + (pc + 1) * 2));
+            } else if ((op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78)) {
+                if (callsOut != null) {
+                    callsOut.add(readU16(dex, base + (pc + 1) * 2));
+                }
+            } else if (op == 0x22 && createdOut != null) {
+                createdOut.add(readU16(dex, base + (pc + 1) * 2));
+            } else if ((op >= 0x52 && op <= 0x58) || (op >= 0x60 && op <= 0x66)) {
+                readsField = true;
+            }
+            pc += dalvikOpWidth(op);
+        }
+        return readsField;
     }
 
     private static void scanMethodBytecode(

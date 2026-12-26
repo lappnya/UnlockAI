@@ -95,6 +95,9 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     logI("handleLoadPackage: photoretouching (process=" + lpparam.processName + ")");
                     NiceGalleryHook.init(lpparam);
                 }
+            } else if ("com.samsung.android.visual.cloudcore".equals(pkg)) {
+                logI("handleLoadPackage: cloudcore (process=" + lpparam.processName + ")");
+                NiceGalleryCloudCoreHook.init(lpparam);
             }
         } catch (Throwable t) {
             logE("handleLoadPackage failed for " + pkg, t);
