@@ -1,47 +1,32 @@
 package com.lapp.unlockai;
 
-import android.app.Application;
 import android.content.Context;
-import android.database.ContentObserver;
-import android.net.Uri;
-import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.lang.reflect.Method;
-import java.util.Properties;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Samsung Weather (com.sec.android.daemonapp) WeatherGo hooks.
- * Syncs switch, selected CP (TWC / KOR / JPN_V4 / HUA / BW), and region consistency
- * state from UnlockAI's isolated ContentProvider endpoint:
- * content://com.lapp.unlockai.config/weathergo
+ * Samsung Weather (com.sec.android.daemonapp) WeatherGo main hooks.
+ *
+ * Clean 3-layer design:
+ * 1. Device Identity (SepDeviceService): single root source of country/sales code when
+ *    spoofing overseas full-card region (TWC / KOR / JPN_V4).
+ * 2. Active CP Lock & Remote Config Guard: WeatherRegion.getActiveCp (never overriding
+ *    parameterized isChina/isGlobal helpers), ForecastProviderManagerImpl,
+ *    SettingsLocalDataSourceImpl, WeatherPolicyManagerImpl.supportRemoteCpConfig, and
+ *    NetworkServiceInjector provider/HUA URL protection.
+ * 3. Persisted Region & Hybrid Enrichment: 0-arg WeatherRegionProviderImpl overrides,
+ *    China hybrid 4-card policy gates, RefreshWorker tracking, ConvertToWeatherEntity
+ *    enrichment hook, and coroutine-thread-switch-proof TWC caller detection on
+ *    NetworkServiceInjector.
  */
 public final class WeatherHook {
-    private static final Uri CONFIG_URI = Uri.parse("content://com.lapp.unlockai.config/weathergo");
-    private static final String CONFIG_METHOD_GET = "get_weathergo_config";
-    private static final String KEY_ENABLED = "enabled";
-    private static final String KEY_CP_TYPE = "weathergo_cp_type";
-    private static final String KEY_COUNTRY_CODE = "weathergo_country_code";
-    private static final String KEY_SALES_CODE = "weathergo_sales_code";
-    private static final String KEY_FULL_REGION = "weathergo_full_region";
-
     private static final String CONFIG_CACHE_FILE = "unlockai_weathergo_config.properties";
-    private static final long INIT_SYNC_TIMEOUT_MS = 250L;
-    private static final long CONFIG_TTL_MS = 300_000L;
-    private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
+    private static final int MAX_STACK_SCAN_FRAMES = 28;
 
     private static final String SEP_DEVICE_SERVICE_CLASS =
             "com.samsung.android.weather.system.service.sep.impl.SepDeviceService";
@@ -55,8 +40,6 @@ public final class WeatherHook {
             "com.samsung.android.weather.region.WeatherRegionProviderImpl";
     private static final String WEATHER_POLICY_MANAGER_IMPL_CLASS =
             "com.samsung.android.weather.policy.WeatherPolicyManagerImpl";
-    private static final String PROFILE_CONFIGURATOR_IMPL_CLASS =
-            "com.samsung.android.weather.data.source.local.profile.ProfileConfiguratorImpl";
     private static final String SETTINGS_LOCAL_DATA_SOURCE_IMPL_CLASS =
             "com.samsung.android.weather.data.source.local.setting.SettingsLocalDataSourceImpl";
     private static final String CONVERT_REMOTE_WEATHER_CLASS =
@@ -73,18 +56,22 @@ public final class WeatherHook {
             "com.samsung.android.weather.networkapi.di.NetworkServiceInjector";
     private static final String WEATHER_RETROFIT_SERVICE_CLASS =
             "com.samsung.android.weather.networkapi.network.retrofit.WeatherRetrofitService";
-    private static final String TWC_AUTH_INTERCEPTOR_CLASS =
-            "com.samsung.android.weather.networkapi.network.retrofit.twc.TwcAuthInterceptor";
     private static final String REFRESH_WORKER_CLASS =
             "com.samsung.android.weather.sync.worker.RefreshWorker";
-    private static final String HUA_PROVIDER_CLASS =
+
+    private static final String FP_TWC_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProvider$TheWeatherChannel";
+    private static final String FP_KOR_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProvider$WeatherNewsKorea";
+    private static final String FP_JPN_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProvider$WeatherNewsJapan";
+    private static final String FP_HUA_CLASS =
             "com.samsung.android.weather.networkapi.config.ForecastProvider$SamsungHuafengAccu";
+    private static final String FP_BW_CLASS =
+            "com.samsung.android.weather.networkapi.config.ForecastProvider$BestWeather";
 
-    private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
-    private static final Object REFRESH_LOCK = new Object();
-
-    private static final AtomicBoolean LOGGED_CONFIG_SYNC = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_DEVICE_COUNTRY = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_DEVICE_SALES = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_GET_DEVICE_CP = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_GET_ACTIVE = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_SET_ACTIVE = new AtomicBoolean(false);
@@ -92,23 +79,10 @@ public final class WeatherHook {
     private static final AtomicBoolean LOGGED_REGION_PROVIDER = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_REMOTE_CP_CONFIG = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_HYBRID_POLICY = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_PROFILE_CONFIG = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_SETTINGS_DS = new AtomicBoolean(false);
-    private static final AtomicBoolean HOOKED_DEVICE_SERVICE = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_DEVICE_COUNTRY = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_DEVICE_SALES = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_HUA_BASE_URL_FIX = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_TWC_STACK_ISOLATION = new AtomicBoolean(false);
 
-    private static volatile Context sAppContext;
-    private static volatile boolean sEnabled = false;
-    private static volatile String sTargetCp = "TWC";
-    private static volatile String sTargetCountryCode = "HK";
-    private static volatile String sTargetSalesCode = "TGY";
-    private static volatile boolean sFullRegion = true;
-    private static volatile boolean sConfigLoaded = false;
-    private static volatile boolean sObserverRegistered = false;
-    private static volatile long sLastRefreshElapsedMs = 0L;
-    private static volatile long sLastAttemptElapsedMs = 0L;
     private static volatile String sHuaBaseUrl;
 
     private WeatherHook() {
@@ -120,314 +94,114 @@ public final class WeatherHook {
         }
         ClassLoader cl = lpparam.classLoader;
 
-        // Load config synchronously at the start of Application.onCreate before
-        // Hilt/WeatherStaticPolicy initializes, and register live observer.
-        hookApplicationLifecycle();
-        // Hook SepDeviceService before WeatherStaticPolicy initializes.
-        hookSepDeviceServiceEarly(cl);
+        WeatherGoConfig.install("WeatherHook", CONFIG_CACHE_FILE, false, null);
+
+        // Layer 1: Device region identity root (hooked once before Hilt/WeatherStaticPolicy init)
+        hookSepDeviceService(cl);
+
+        // Layer 2: Active CP lock & remote-config override prevention
+        hookWeatherRegionActiveCp(cl);
         hookForecastProviderManager(cl);
-        hookWeatherRegion(cl);
-        hookWeatherRegionProviderImpl(cl);
-        hookWeatherPolicyManagerImpl(cl);
-        hookProfileConfiguratorImpl(cl);
         hookSettingsLocalDataSourceImpl(cl);
+        hookWeatherPolicyManagerImpl(cl);
+
+        // Layer 3: Persisted device-region overrides (0-arg only) & hybrid network/data bridge
+        hookWeatherRegionProviderImpl(cl);
+        hookNetworkServiceInjector(cl);
         hookHybridDataEnrichment(cl);
     }
 
-    private static void hookApplicationLifecycle() {
+    // -------------------------------------------------------------------------
+    // Layer 1: Device Identity (SepDeviceService)
+    // -------------------------------------------------------------------------
+
+    private static void hookSepDeviceService(ClassLoader cl) {
+        Class<?> sepCls;
+        try {
+            sepCls = XposedHelpers.findClass(SEP_DEVICE_SERVICE_CLASS, cl);
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: SepDeviceService not found", t);
+            return;
+        }
+
         try {
             XposedHelpers.findAndHookMethod(
-                    Application.class,
-                    "onCreate",
+                    sepCls,
+                    "getCountryCode",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            Object target = param.thisObject;
-                            if (target instanceof Application) {
-                                ensureInitialized((Application) target);
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
+                                return;
+                            }
+                            param.setResult(snap.countryCode);
+                            if (LOGGED_DEVICE_COUNTRY.compareAndSet(false, true)) {
+                                HookEntry.logI(
+                                        "WeatherHook: SepDeviceService.getCountryCode -> "
+                                                + snap.countryCode);
                             }
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook Application.onCreate failed", t);
+            HookEntry.logE("WeatherHook: hook SepDeviceService.getCountryCode failed", t);
         }
-    }
 
-    private static void ensureInitialized(Context ctx) {
-        Context appCtx = ctx.getApplicationContext();
-        if (appCtx == null) {
-            appCtx = ctx;
-        }
-        sAppContext = appCtx;
-        registerConfigObserverOnce(appCtx);
-        if (!sConfigLoaded) {
-            loadDiskCacheIfPresent(appCtx);
-        }
-        final Context refreshCtx = appCtx;
-        if (!sConfigLoaded) {
-            try {
-                Future<?> f = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, true));
-                f.get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (Throwable ignored) {
-                // Bounded wait exceeded or interrupted; background refresh will finish & cache.
-            }
-        } else {
-            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, true));
-        }
-    }
-
-    private static void registerConfigObserverOnce(Context ctx) {
-        if (sObserverRegistered) {
-            return;
-        }
-        synchronized (REFRESH_LOCK) {
-            if (sObserverRegistered) {
-                return;
-            }
-            try {
-                ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                    @Override
-                    public void onChange(boolean selfChange) {
-                        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(ctx, true));
-                    }
-                };
-                ctx.getContentResolver().registerContentObserver(CONFIG_URI, true, observer);
-                sObserverRegistered = true;
-            } catch (Throwable t) {
-                HookEntry.logE("WeatherHook: registerConfigObserver failed", t);
-            }
-        }
-    }
-
-    private static boolean isActive() {
-        ensureConfigFresh();
-        return sConfigLoaded && sEnabled;
-    }
-
-    private static boolean isChinaTarget(String cp) {
-        return "HUA".equals(cp) || "BW".equals(cp);
-    }
-
-    private static boolean shouldSpoofRegion() {
-        if (!isActive()) {
-            return false;
-        }
-        return sFullRegion && !isChinaTarget(sTargetCp);
-    }
-
-    private static boolean shouldEnableChinaHybridCards() {
-        return isActive() && sFullRegion && isChinaTarget(sTargetCp);
-    }
-
-    private static void ensureConfigFresh() {
-        Context ctx = resolveAppContext();
-        if (ctx == null) {
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (!sConfigLoaded) {
-            loadDiskCacheIfPresent(ctx);
-        }
-        if (!sConfigLoaded) {
-            if (now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS) {
-                if (Looper.myLooper() == Looper.getMainLooper()) {
-                    sLastAttemptElapsedMs = now;
-                    final Context refreshCtx = ctx;
-                    CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
-                } else {
-                    refreshConfigSync(ctx, false);
-                }
-            }
-            return;
-        }
-        if (now - sLastRefreshElapsedMs >= CONFIG_TTL_MS
-                && now - sLastAttemptElapsedMs >= CONFIG_TTL_MS) {
-            sLastAttemptElapsedMs = now;
-            final Context refreshCtx = ctx;
-            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
-        }
-    }
-
-    private static Context resolveAppContext() {
-        Context cached = sAppContext;
-        if (cached != null) {
-            return cached;
-        }
         try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object app = XposedHelpers.callStaticMethod(atCls, "currentApplication");
-            if (app instanceof Application) {
-                ensureInitialized((Application) app);
-                return sAppContext;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static void refreshConfigSync(Context ctx, boolean force) {
-        long now = SystemClock.elapsedRealtime();
-        if (!force) {
-            if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                return;
-            }
-            if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                return;
-            }
-        }
-        synchronized (REFRESH_LOCK) {
-            now = SystemClock.elapsedRealtime();
-            if (!force) {
-                if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                    return;
-                }
-                if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                    return;
-                }
-            }
-            sLastAttemptElapsedMs = now;
-            try {
-                Bundle res = ctx.getContentResolver().call(
-                        CONFIG_URI,
-                        CONFIG_METHOD_GET,
-                        null,
-                        null);
-                if (res == null) {
-                    return;
-                }
-                boolean enabled = res.getBoolean(KEY_ENABLED, false);
-                String cp = res.getString(KEY_CP_TYPE, "TWC");
-                if (cp == null || cp.isEmpty()) {
-                    cp = "TWC";
-                }
-                String country = res.getString(KEY_COUNTRY_CODE, "HK");
-                if (country == null || country.isEmpty()) {
-                    country = "HK";
-                }
-                String sales = res.getString(KEY_SALES_CODE, "TGY");
-                if (sales == null || sales.isEmpty()) {
-                    sales = "TGY";
-                }
-                boolean fullRegion = res.getBoolean(KEY_FULL_REGION, true);
-
-                boolean changed = !sConfigLoaded
-                        || sEnabled != enabled
-                        || !cp.equals(sTargetCp)
-                        || !country.equals(sTargetCountryCode)
-                        || !sales.equals(sTargetSalesCode)
-                        || sFullRegion != fullRegion;
-
-                sEnabled = enabled;
-                sTargetCp = cp;
-                sTargetCountryCode = country;
-                sTargetSalesCode = sales;
-                sFullRegion = fullRegion;
-                sConfigLoaded = true;
-                sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
-                LOGGED_CONFIG_ERROR.set(false);
-                saveDiskCacheQuietly(ctx, enabled, cp, country, sales, fullRegion);
-
-                if (changed && LOGGED_CONFIG_SYNC.compareAndSet(false, true)) {
-                    HookEntry.logI(
-                            "WeatherHook: config synced enabled="
-                                    + sEnabled
-                                    + ", cp="
-                                    + sTargetCp
-                                    + ", fullRegion="
-                                    + sFullRegion
-                                    + ", region="
-                                    + sTargetCountryCode
-                                    + "/"
-                                    + sTargetSalesCode);
-                }
-            } catch (Throwable t) {
-                if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
-                    HookEntry.logE("WeatherHook: refreshConfigSync failed", t);
-                }
-            }
-        }
-    }
-
-    private static File resolveConfigCacheFile(Context ctx) {
-        try {
-            File cacheDir = ctx.getCacheDir();
-            return cacheDir != null ? new File(cacheDir, CONFIG_CACHE_FILE) : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void loadDiskCacheIfPresent(Context ctx) {
-        File file = resolveConfigCacheFile(ctx);
-        if (file == null || !file.isFile()) {
-            return;
-        }
-        synchronized (REFRESH_LOCK) {
-            if (sConfigLoaded) {
-                return;
-            }
-            try (FileInputStream fis = new FileInputStream(file)) {
-                Properties p = new Properties();
-                p.load(fis);
-                String enabledVal = p.getProperty(KEY_ENABLED);
-                if (enabledVal == null) {
-                    return;
-                }
-                String cp = p.getProperty(KEY_CP_TYPE, "TWC");
-                if (cp == null || cp.isEmpty()) {
-                    cp = "TWC";
-                }
-                String country = p.getProperty(KEY_COUNTRY_CODE, "HK");
-                if (country == null || country.isEmpty()) {
-                    country = "HK";
-                }
-                String sales = p.getProperty(KEY_SALES_CODE, "TGY");
-                if (sales == null || sales.isEmpty()) {
-                    sales = "TGY";
-                }
-                boolean fullRegion = Boolean.parseBoolean(p.getProperty(KEY_FULL_REGION, "true"));
-                sEnabled = Boolean.parseBoolean(enabledVal);
-                sTargetCp = cp;
-                sTargetCountryCode = country;
-                sTargetSalesCode = sales;
-                sFullRegion = fullRegion;
-                sConfigLoaded = true;
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static void saveDiskCacheQuietly(
-            Context ctx,
-            boolean enabled,
-            String cp,
-            String country,
-            String sales,
-            boolean fullRegion) {
-        File file = resolveConfigCacheFile(ctx);
-        if (file == null) {
-            return;
-        }
-        try {
-            Properties p = new Properties();
-            p.setProperty(KEY_ENABLED, Boolean.toString(enabled));
-            p.setProperty(KEY_CP_TYPE, cp);
-            p.setProperty(KEY_COUNTRY_CODE, country);
-            p.setProperty(KEY_SALES_CODE, sales);
-            p.setProperty(KEY_FULL_REGION, Boolean.toString(fullRegion));
-            try (FileOutputStream fos = new FileOutputStream(file)) {
-                p.store(fos, "UnlockAI WeatherGo config cache");
-            }
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static void hookSepDeviceServiceEarly(ClassLoader cl) {
-        try {
-            Class<?> sepCls = XposedHelpers.findClass(SEP_DEVICE_SERVICE_CLASS, cl);
-            hookDeviceServiceClassOnce(sepCls);
+            XposedHelpers.findAndHookMethod(
+                    sepCls,
+                    "getSalesCode",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
+                                return;
+                            }
+                            param.setResult(snap.salesCode);
+                            if (LOGGED_DEVICE_SALES.compareAndSet(false, true)) {
+                                HookEntry.logI(
+                                        "WeatherHook: SepDeviceService.getSalesCode -> "
+                                                + snap.salesCode);
+                            }
+                        }
+                    });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: SepDeviceService early hook failed", t);
+            HookEntry.logE("WeatherHook: hook SepDeviceService.getSalesCode failed", t);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Layer 2: Active CP Selection & Remote Config Guard
+    // -------------------------------------------------------------------------
+
+    private static void hookWeatherRegionActiveCp(ClassLoader cl) {
+        // Deliberately hooks ONLY getActiveCp(String, int) and leaves pure parameterized
+        // helpers like isChina(String) and isGlobal(String, int) untouched.
+        try {
+            Class<?> regionCls = XposedHelpers.findClass(WEATHER_REGION_CLASS, cl);
+            XposedHelpers.findAndHookMethod(
+                    regionCls,
+                    "getActiveCp",
+                    String.class,
+                    int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive()) {
+                                return;
+                            }
+                            param.setResult(snap.cpType);
+                            if (LOGGED_WEATHER_REGION.compareAndSet(false, true)) {
+                                HookEntry.logI(
+                                        "WeatherHook: WeatherRegion.getActiveCp -> "
+                                                + snap.cpType);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook WeatherRegion.getActiveCp failed", t);
         }
     }
 
@@ -440,10 +214,94 @@ public final class WeatherHook {
             return;
         }
 
-        hookGetDeviceCpType(fpmCls);
-        hookGetActive(fpmCls);
-        hookSetActive(fpmCls, cl);
-        hookFpmConstructorsForDeviceService(fpmCls);
+        try {
+            XposedHelpers.findAndHookMethod(
+                    fpmCls,
+                    "getDeviceCpType",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive()) {
+                                return;
+                            }
+                            Object targetInfo = resolveTargetCpInfo(param.thisObject, snap.cpType);
+                            if (targetInfo != null) {
+                                param.setResult(targetInfo);
+                                if (LOGGED_GET_DEVICE_CP.compareAndSet(false, true)) {
+                                    HookEntry.logI("WeatherHook: getDeviceCpType -> " + snap.cpType);
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook getDeviceCpType failed", t);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    fpmCls,
+                    "getActive",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive()) {
+                                return;
+                            }
+                            Object targetInfo = resolveTargetCpInfo(param.thisObject, snap.cpType);
+                            if (targetInfo != null) {
+                                param.setResult(targetInfo);
+                                if (LOGGED_GET_ACTIVE.compareAndSet(false, true)) {
+                                    HookEntry.logI("WeatherHook: getActive -> " + snap.cpType);
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook getActive failed", t);
+        }
+
+        try {
+            Class<?> cpInfoCls = XposedHelpers.findClass(CP_INFO_CLASS, cl);
+            XposedHelpers.findAndHookMethod(
+                    fpmCls,
+                    "setActive",
+                    cpInfoCls,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive() || param.args == null || param.args.length == 0) {
+                                return;
+                            }
+                            Object targetInfo = resolveTargetCpInfo(param.thisObject, snap.cpType);
+                            if (targetInfo == null) {
+                                return;
+                            }
+                            Object origName = null;
+                            if (param.args[0] != null) {
+                                try {
+                                    origName = XposedHelpers.callMethod(param.args[0], "getName");
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!snap.cpType.equals(origName)) {
+                                param.args[0] = targetInfo;
+                                if (LOGGED_SET_ACTIVE.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "WeatherHook: setActive overridden ("
+                                                    + origName
+                                                    + " -> "
+                                                    + snap.cpType
+                                                    + ")");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook setActive failed", t);
+        }
     }
 
     private static Object resolveTargetCpInfo(Object manager, String targetCp) {
@@ -463,287 +321,41 @@ public final class WeatherHook {
         }
     }
 
-    private static void hookGetDeviceCpType(Class<?> fpmCls) {
+    private static void hookSettingsLocalDataSourceImpl(ClassLoader cl) {
+        Class<?> dsCls;
         try {
-            XposedHelpers.findAndHookMethod(
-                    fpmCls,
-                    "getDeviceCpType",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive()) {
-                                return;
-                            }
-                            String targetCp = sTargetCp;
-                            Object targetInfo = resolveTargetCpInfo(param.thisObject, targetCp);
-                            if (targetInfo != null) {
-                                param.setResult(targetInfo);
-                                if (LOGGED_GET_DEVICE_CP.compareAndSet(false, true)) {
-                                    HookEntry.logI("WeatherHook: getDeviceCpType -> " + targetCp);
-                                }
-                            }
-                        }
-                    });
+            dsCls = XposedHelpers.findClass(SETTINGS_LOCAL_DATA_SOURCE_IMPL_CLASS, cl);
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hookGetDeviceCpType failed", t);
+            HookEntry.logE("WeatherHook: SettingsLocalDataSourceImpl not found", t);
+            return;
         }
-    }
 
-    private static void hookGetActive(Class<?> fpmCls) {
-        try {
-            XposedHelpers.findAndHookMethod(
-                    fpmCls,
-                    "getActive",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive()) {
-                                return;
-                            }
-                            String targetCp = sTargetCp;
-                            Object targetInfo = resolveTargetCpInfo(param.thisObject, targetCp);
-                            if (targetInfo != null) {
-                                param.setResult(targetInfo);
-                                if (LOGGED_GET_ACTIVE.compareAndSet(false, true)) {
-                                    HookEntry.logI("WeatherHook: getActive -> " + targetCp);
+        String[] methods = {"getActiveCpType", "getHomeCpType", "getInitialCpType"};
+        for (String methodName : methods) {
+            try {
+                XposedBridge.hookAllMethods(
+                        dsCls,
+                        methodName,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                                if (!snap.isActive()) {
+                                    return;
                                 }
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hookGetActive failed", t);
-        }
-    }
-
-    private static void hookSetActive(Class<?> fpmCls, ClassLoader cl) {
-        try {
-            Class<?> cpInfoCls = XposedHelpers.findClass(CP_INFO_CLASS, cl);
-            XposedHelpers.findAndHookMethod(
-                    fpmCls,
-                    "setActive",
-                    cpInfoCls,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive() || param.args == null || param.args.length == 0) {
-                                return;
-                            }
-                            String targetCp = sTargetCp;
-                            Object targetInfo = resolveTargetCpInfo(param.thisObject, targetCp);
-                            if (targetInfo == null) {
-                                return;
-                            }
-                            Object origName = null;
-                            if (param.args[0] != null) {
-                                try {
-                                    origName = XposedHelpers.callMethod(param.args[0], "getName");
-                                } catch (Throwable ignored) {
-                                }
-                            }
-                            if (!targetCp.equals(origName)) {
-                                param.args[0] = targetInfo;
-                                if (LOGGED_SET_ACTIVE.compareAndSet(false, true)) {
+                                param.setResult(snap.cpType);
+                                if (LOGGED_SETTINGS_DS.compareAndSet(false, true)) {
                                     HookEntry.logI(
-                                            "WeatherHook: setActive overridden ("
-                                                    + origName
-                                                    + " -> "
-                                                    + targetCp
-                                                    + ")");
+                                            "WeatherHook: SettingsLocalDataSourceImpl CP -> "
+                                                    + snap.cpType);
                                 }
                             }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hookSetActive failed", t);
-        }
-    }
-
-    private static void hookFpmConstructorsForDeviceService(Class<?> fpmCls) {
-        try {
-            XposedBridge.hookAllConstructors(
-                    fpmCls,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (HOOKED_DEVICE_SERVICE.get() || param.thisObject == null) {
-                                return;
-                            }
-                            try {
-                                Object ssp = XposedHelpers.getObjectField(
-                                        param.thisObject, "systemServiceProvider");
-                                if (ssp == null) {
-                                    return;
-                                }
-                                Object systemService = XposedHelpers.callMethod(ssp, "invoke");
-                                if (systemService == null) {
-                                    return;
-                                }
-                                Object deviceService = XposedHelpers.callMethod(
-                                        systemService, "getDeviceService");
-                                hookDeviceServiceOnce(deviceService);
-                            } catch (Throwable t) {
-                                HookEntry.logE(
-                                        "WeatherHook: extract DeviceService from FPM failed", t);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hookFpmConstructorsForDeviceService failed", t);
-        }
-    }
-
-    private static void hookWeatherRegion(ClassLoader cl) {
-        Class<?> regionCls;
-        try {
-            regionCls = XposedHelpers.findClass(WEATHER_REGION_CLASS, cl);
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: WeatherRegion not found", t);
-            return;
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    regionCls,
-                    "getActiveCp",
-                    String.class,
-                    int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive()) {
-                                return;
-                            }
-                            String targetCp = sTargetCp;
-                            param.setResult(targetCp);
-                            if (LOGGED_WEATHER_REGION.compareAndSet(false, true)) {
-                                HookEntry.logI(
-                                        "WeatherHook: WeatherRegion.getActiveCp -> " + targetCp);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegion.getActiveCp failed", t);
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    regionCls,
-                    "isChina",
-                    String.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult(Boolean.FALSE);
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegion.isChina(String) failed", t);
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    regionCls,
-                    "isGlobal",
-                    String.class,
-                    int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult("TWC".equals(sTargetCp));
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegion.isGlobal(String,int) failed", t);
-        }
-    }
-
-    private static void hookWeatherRegionProviderImpl(ClassLoader cl) {
-        Class<?> providerCls;
-        try {
-            providerCls = XposedHelpers.findClass(WEATHER_REGION_PROVIDER_IMPL_CLASS, cl);
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: WeatherRegionProviderImpl not found", t);
-            return;
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    providerCls,
-                    "isChina",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult(Boolean.FALSE);
-                            if (LOGGED_REGION_PROVIDER.compareAndSet(false, true)) {
-                                HookEntry.logI(
-                                        "WeatherHook: WeatherRegionProviderImpl -> "
-                                                + sTargetCp
-                                                + " (non-CN)");
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isChina failed", t);
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    providerCls,
-                    "isGlobal",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult("TWC".equals(sTargetCp));
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isGlobal failed", t);
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    providerCls,
-                    "isKorea",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult("KOR".equals(sTargetCp));
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isKorea failed", t);
-        }
-
-        try {
-            XposedHelpers.findAndHookMethod(
-                    providerCls,
-                    "isJapan",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
-                                return;
-                            }
-                            param.setResult("JPN_V4".equals(sTargetCp));
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isJapan failed", t);
+                        });
+            } catch (Throwable t) {
+                HookEntry.logE(
+                        "WeatherHook: hook SettingsLocalDataSourceImpl." + methodName + " failed",
+                        t);
+            }
         }
     }
 
@@ -763,7 +375,7 @@ public final class WeatherHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive()) {
+                            if (!WeatherGoConfig.getSnapshot().isActive()) {
                                 return;
                             }
                             param.setResult(Boolean.FALSE);
@@ -790,14 +402,15 @@ public final class WeatherHook {
                         new XC_MethodHook() {
                             @Override
                             protected void beforeHookedMethod(MethodHookParam param) {
-                                if (!shouldEnableChinaHybridCards()) {
+                                WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                                if (!snap.shouldEnableChinaHybrid()) {
                                     return;
                                 }
                                 param.setResult(Boolean.TRUE);
                                 if (LOGGED_HYBRID_POLICY.compareAndSet(false, true)) {
                                     HookEntry.logI(
                                             "WeatherHook: China hybrid policy enabled (LifeStyle/Radar/Pollen/Insight) for "
-                                                    + sTargetCp);
+                                                    + snap.cpType);
                                 }
                             }
                         });
@@ -807,213 +420,410 @@ public final class WeatherHook {
         }
     }
 
-    private static void hookProfileConfiguratorImpl(ClassLoader cl) {
-        Class<?> profileCfgCls;
+    // -------------------------------------------------------------------------
+    // Layer 3: Persisted Device Region (0-arg only) & NetworkServiceInjector
+    // -------------------------------------------------------------------------
+
+    private static void hookWeatherRegionProviderImpl(ClassLoader cl) {
+        // Hooks ONLY the 0-arg current-device region queries; leaves 1-arg (String cpName)
+        // helpers intact.
+        Class<?> providerCls;
         try {
-            profileCfgCls = XposedHelpers.findClass(PROFILE_CONFIGURATOR_IMPL_CLASS, cl);
+            providerCls = XposedHelpers.findClass(WEATHER_REGION_PROVIDER_IMPL_CLASS, cl);
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: ProfileConfiguratorImpl not found", t);
+            HookEntry.logE("WeatherHook: WeatherRegionProviderImpl not found", t);
             return;
         }
 
         try {
             XposedHelpers.findAndHookMethod(
-                    profileCfgCls,
-                    "countryCode",
+                    providerCls,
+                    "isChina",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
                                 return;
                             }
-                            String country = sTargetCountryCode;
-                            param.setResult(country);
-                            if (LOGGED_PROFILE_CONFIG.compareAndSet(false, true)) {
+                            param.setResult(Boolean.FALSE);
+                            if (LOGGED_REGION_PROVIDER.compareAndSet(false, true)) {
                                 HookEntry.logI(
-                                        "WeatherHook: ProfileConfiguratorImpl.countryCode -> "
-                                                + country);
+                                        "WeatherHook: WeatherRegionProviderImpl -> "
+                                                + snap.cpType
+                                                + " (non-CN)");
                             }
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook ProfileConfiguratorImpl.countryCode failed", t);
+            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isChina() failed", t);
         }
 
         try {
             XposedHelpers.findAndHookMethod(
-                    profileCfgCls,
-                    "homeCpType",
+                    providerCls,
+                    "isGlobal",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!isActive()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
                                 return;
                             }
-                            param.setResult(sTargetCp);
+                            param.setResult("TWC".equals(snap.cpType));
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook ProfileConfiguratorImpl.homeCpType failed", t);
+            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isGlobal() failed", t);
         }
 
         try {
             XposedHelpers.findAndHookMethod(
-                    profileCfgCls,
-                    "salesCode",
+                    providerCls,
+                    "isKorea",
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
                                 return;
                             }
-                            param.setResult(sTargetSalesCode);
+                            param.setResult("KOR".equals(snap.cpType));
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook ProfileConfiguratorImpl.salesCode failed", t);
+            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isKorea() failed", t);
         }
 
         try {
-            XposedBridge.hookAllConstructors(
-                    profileCfgCls,
+            XposedHelpers.findAndHookMethod(
+                    providerCls,
+                    "isJapan",
                     new XC_MethodHook() {
                         @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            if (HOOKED_DEVICE_SERVICE.get() || param.thisObject == null) {
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldSpoofRegion()) {
                                 return;
                             }
-                            try {
-                                Object systemService = XposedHelpers.getObjectField(
-                                        param.thisObject, "systemService");
-                                if (systemService == null) {
-                                    return;
-                                }
-                                Object deviceService = XposedHelpers.callMethod(
-                                        systemService, "getDeviceService");
-                                hookDeviceServiceOnce(deviceService);
-                            } catch (Throwable t) {
-                                HookEntry.logE(
-                                        "WeatherHook: extract DeviceService from ProfileCfg failed",
-                                        t);
-                            }
+                            param.setResult("JPN_V4".equals(snap.cpType));
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook ProfileConfiguratorImpl constructors failed", t);
+            HookEntry.logE("WeatherHook: hook WeatherRegionProviderImpl.isJapan() failed", t);
         }
     }
 
-    private static void hookSettingsLocalDataSourceImpl(ClassLoader cl) {
-        Class<?> dsCls;
+    private static void hookNetworkServiceInjector(ClassLoader cl) {
+        Class<?> injectorCls;
         try {
-            dsCls = XposedHelpers.findClass(SETTINGS_LOCAL_DATA_SOURCE_IMPL_CLASS, cl);
+            injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: SettingsLocalDataSourceImpl not found", t);
+            HookEntry.logE("WeatherHook: NetworkServiceInjector not found", t);
             return;
         }
 
-        String[] methods = {"getActiveCpType", "getHomeCpType", "getInitialCpType"};
-        for (String methodName : methods) {
-            try {
-                XposedBridge.hookAllMethods(
-                        dsCls,
-                        methodName,
-                        new XC_MethodHook() {
-                            @Override
-                            protected void beforeHookedMethod(MethodHookParam param) {
-                                if (!isActive()) {
-                                    return;
-                                }
-                                String targetCp = sTargetCp;
-                                param.setResult(targetCp);
-                                if (LOGGED_SETTINGS_DS.compareAndSet(false, true)) {
-                                    HookEntry.logI(
-                                            "WeatherHook: SettingsLocalDataSourceImpl CP -> "
-                                                    + targetCp);
-                                }
+        // Ensure fallback provider selection matches user-chosen CP even on One UI 8.5/9.0.
+        try {
+            XposedHelpers.findAndHookMethod(
+                    injectorCls,
+                    "getForecastProviderByCountryCode",
+                    int.class,
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive()) {
+                                return;
                             }
-                        });
-            } catch (Throwable t) {
-                HookEntry.logE(
-                        "WeatherHook: hook SettingsLocalDataSourceImpl." + methodName + " failed",
-                        t);
+                            Object fp = resolveForecastProviderSingleton(cl, snap.cpType);
+                            if (fp != null) {
+                                param.setResult(fp);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "WeatherHook: hook NetworkServiceInjector.getForecastProviderByCountryCode failed",
+                    t);
+        }
+
+        for (Method m : injectorCls.getDeclaredMethods()) {
+            if (m.isSynthetic() || m.isBridge()) {
+                continue;
+            }
+            if (m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == String.class
+                    && matchesKotlinInternalMethod(m, "setApiBaseUrl")) {
+                hookSetApiBaseUrl(cl, m);
+                continue;
+            }
+            if (m.getParameterCount() != 0 || m.getReturnType() != String.class) {
+                continue;
+            }
+            if (matchesKotlinInternalMethod(m, "getApiBaseUrl")) {
+                hookGetApiBaseUrl(cl, m);
+            } else if (matchesKotlinInternalMethod(m, "getApiKey")) {
+                hookTwcScopedStringGetter(m, WeatherHybridHelper::getTwcApiKey);
+            } else if (matchesKotlinInternalMethod(m, "getPartnerCode")) {
+                hookTwcScopedStringGetter(m, WeatherHybridHelper::getTwcPartnerCode);
+            } else if (matchesKotlinInternalMethod(m, "getCountryCode")) {
+                hookTwcScopedStringGetter(m, () -> "HK");
+            } else if (matchesKotlinInternalMethod(m, "getSalesCode")) {
+                hookTwcScopedStringGetter(m, () -> "TGY");
             }
         }
     }
 
-    private static void hookDeviceServiceOnce(Object deviceService) {
-        if (deviceService == null) {
-            return;
-        }
-        hookDeviceServiceClassOnce(deviceService.getClass());
+    private interface StringSupplier {
+        String get();
     }
 
-    private static void hookDeviceServiceClassOnce(Class<?> dsCls) {
-        if (dsCls == null) {
-            return;
-        }
-        if (!HOOKED_DEVICE_SERVICE.compareAndSet(false, true)) {
-            return;
-        }
-        boolean hookedAny = false;
+    private static void hookSetApiBaseUrl(ClassLoader cl, Method m) {
         try {
-            XposedHelpers.findAndHookMethod(
-                    dsCls,
-                    "getCountryCode",
+            HookEntry.hookExactMethod(
+                    m,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive()
+                                    || !"HUA".equals(snap.cpType)
+                                    || param.args == null
+                                    || param.args.length == 0
+                                    || !(param.args[0] instanceof String)) {
                                 return;
                             }
-                            String country = sTargetCountryCode;
-                            param.setResult(country);
-                            if (LOGGED_DEVICE_COUNTRY.compareAndSet(false, true)) {
-                                HookEntry.logI(
-                                        "WeatherHook: DeviceService.getCountryCode -> "
-                                                + country
-                                                + " ("
-                                                + dsCls.getName()
-                                                + ")");
+                            String huaBase = resolveHuaBaseUrl(cl);
+                            if (huaBase == null || huaBase.isEmpty()) {
+                                return;
+                            }
+                            String incoming = ((String) param.args[0]).trim();
+                            String normIncoming = incoming.endsWith("/") ? incoming : (incoming + "/");
+                            if (!huaBase.equals(normIncoming)) {
+                                param.args[0] = huaBase;
+                                if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "WeatherHook: protected HUA srcBaseUrl at setApiBaseUrl");
+                                }
                             }
                         }
                     });
-            hookedAny = true;
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook DeviceService.getCountryCode failed", t);
+            HookEntry.logE("WeatherHook: hook NetworkServiceInjector.setApiBaseUrl failed", t);
         }
+    }
 
+    private static void hookGetApiBaseUrl(ClassLoader cl, Method m) {
         try {
-            XposedHelpers.findAndHookMethod(
-                    dsCls,
-                    "getSalesCode",
+            HookEntry.hookExactMethod(
+                    m,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldSpoofRegion()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.shouldEnableChinaHybrid() || !isTwcCallerOnStack()) {
                                 return;
                             }
-                            String sales = sTargetSalesCode;
-                            param.setResult(sales);
-                            if (LOGGED_DEVICE_SALES.compareAndSet(false, true)) {
-                                HookEntry.logI(
-                                        "WeatherHook: DeviceService.getSalesCode -> "
-                                                + sales
-                                                + " ("
-                                                + dsCls.getName()
-                                                + ")");
+                            String baseUrl = WeatherHybridHelper.getTwcBaseUrl();
+                            if (baseUrl == null || baseUrl.isEmpty()) {
+                                WeatherHybridHelper.captureTwcBaseUrlIfNeeded(
+                                        cl, WeatherGoConfig.getAppContext());
+                                baseUrl = WeatherHybridHelper.getTwcBaseUrl();
+                            }
+                            if (baseUrl != null && !baseUrl.isEmpty()) {
+                                param.setResult(baseUrl);
+                                logTwcStackIsolationOnce();
+                            }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (!snap.isActive() || !"HUA".equals(snap.cpType)) {
+                                return;
+                            }
+                            if (snap.shouldEnableChinaHybrid() && isTwcCallerOnStack()) {
+                                return;
+                            }
+                            Object res = param.getResult();
+                            if (!(res instanceof String)) {
+                                return;
+                            }
+                            String huaBase = resolveHuaBaseUrl(cl);
+                            if (huaBase == null || huaBase.isEmpty()) {
+                                return;
+                            }
+                            String url = ((String) res).trim();
+                            String normUrl = url.endsWith("/") ? url : (url + "/");
+                            if (!huaBase.equals(normUrl)) {
+                                param.setResult(huaBase);
+                                if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "WeatherHook: restored HUA srcBaseUrl at getApiBaseUrl");
+                                }
                             }
                         }
                     });
-            hookedAny = true;
         } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook DeviceService.getSalesCode failed", t);
-        }
-
-        if (!hookedAny) {
-            HOOKED_DEVICE_SERVICE.set(false);
+            HookEntry.logE("WeatherHook: hook NetworkServiceInjector.getApiBaseUrl failed", t);
         }
     }
+
+    private static void hookTwcScopedStringGetter(Method m, StringSupplier valueSupplier) {
+        try {
+            HookEntry.hookExactMethod(
+                    m,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!WeatherGoConfig.getSnapshot().shouldEnableChinaHybrid()) {
+                                return;
+                            }
+                            if (!isTwcCallerOnStack()) {
+                                return;
+                            }
+                            String value = valueSupplier.get();
+                            if (value != null && !value.isEmpty()) {
+                                param.setResult(value);
+                                logTwcStackIsolationOnce();
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook NetworkServiceInjector." + m.getName() + " failed", t);
+        }
+    }
+
+    private static void logTwcStackIsolationOnce() {
+        if (LOGGED_TWC_STACK_ISOLATION.compareAndSet(false, true)) {
+            HookEntry.logI("WeatherHook: cross-thread TWC caller isolation active");
+        }
+    }
+
+    private static boolean matchesKotlinInternalMethod(Method method, String exactBaseName) {
+        String name = method.getName();
+        return exactBaseName.equals(name) || name.startsWith(exactBaseName + "$");
+    }
+
+    /**
+     * Identifies whether the current NetworkServiceInjector getter call belongs to a TWC
+     * network/converter pipeline. Unlike ThreadLocal flags, call-stack inspection stays
+     * 100% accurate across Kotlin coroutine dispatches and OkHttp worker thread hops while
+     * keeping China CP (HUA/BW) requests completely isolated.
+     */
+    private static boolean isTwcCallerOnStack() {
+        StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+        int limit = Math.min(frames.length, MAX_STACK_SCAN_FRAMES);
+        for (int i = 2; i < limit; i++) {
+            StackTraceElement frame = frames[i];
+            String cls = frame.getClassName();
+            if (cls == null
+                    || cls.startsWith("com.lapp.unlockai.")
+                    || cls.startsWith("java.")
+                    || cls.startsWith("dalvik.")
+                    || cls.startsWith("de.robv.android.xposed.")) {
+                continue;
+            }
+            if (cls.contains(".twc.")) {
+                return true;
+            }
+            if (WEATHER_RETROFIT_SERVICE_CLASS.equals(cls)) {
+                String methodName = frame.getMethodName();
+                if (methodName != null
+                        && methodName.toLowerCase(Locale.US).contains("twcretrofitservice")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Object resolveForecastProviderSingleton(ClassLoader cl, String cpType) {
+        if (cl == null || cpType == null) {
+            return null;
+        }
+        String className;
+        switch (cpType) {
+            case "TWC":
+                className = FP_TWC_CLASS;
+                break;
+            case "KOR":
+                className = FP_KOR_CLASS;
+                break;
+            case "JPN_V4":
+                className = FP_JPN_CLASS;
+                break;
+            case "HUA":
+                className = FP_HUA_CLASS;
+                break;
+            case "BW":
+                className = FP_BW_CLASS;
+                break;
+            default:
+                return null;
+        }
+        try {
+            Class<?> fpCls = XposedHelpers.findClass(className, cl);
+            return XposedHelpers.getStaticObjectField(fpCls, "INSTANCE");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String resolveHuaBaseUrl(ClassLoader cl) {
+        String cached = sHuaBaseUrl;
+        if (cached != null && !cached.isEmpty()) {
+            return cached;
+        }
+        if (cl == null) {
+            return null;
+        }
+        try {
+            Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
+            Object injector = XposedHelpers.getStaticObjectField(injectorCls, "INSTANCE");
+            if (injector == null) {
+                return null;
+            }
+            Context ctx = WeatherGoConfig.getAppContext();
+            if (ctx == null) {
+                try {
+                    Object appObj = XposedHelpers.getObjectField(injector, "application");
+                    if (appObj instanceof Context) {
+                        ctx = (Context) appObj;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (ctx == null) {
+                return null;
+            }
+            Object huaProvider = resolveForecastProviderSingleton(cl, "HUA");
+            if (huaProvider == null) {
+                return null;
+            }
+            Object baseUrlObj = XposedHelpers.callMethod(
+                    injector, "getBaseUrl", ctx, huaProvider);
+            if (baseUrlObj instanceof String) {
+                String trimmed = ((String) baseUrlObj).trim();
+                if (!trimmed.isEmpty()) {
+                    String normalized = trimmed.endsWith("/") ? trimmed : (trimmed + "/");
+                    sHuaBaseUrl = normalized;
+                    return normalized;
+                }
+            }
+        } catch (Throwable t) {
+            if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHook: resolveHuaBaseUrl failed", t);
+            }
+        }
+        return null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hybrid Data Enrichment & RefreshWorker Hooks
+    // -------------------------------------------------------------------------
 
     private static void hookHybridDataEnrichment(ClassLoader cl) {
         try {
@@ -1029,6 +839,20 @@ public final class WeatherHook {
                     });
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook ConvertRemoteWeather constructors failed", t);
+        }
+
+        try {
+            Class<?> paramsCls = XposedHelpers.findClass(FORECAST_PROVIDER_PARAMS_CLASS, cl);
+            XposedBridge.hookAllConstructors(
+                    paramsCls,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            WeatherHybridHelper.captureTwcCredentials(param.thisObject);
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherHook: hook ForecastProviderParams constructors failed", t);
         }
 
         try {
@@ -1048,177 +872,18 @@ public final class WeatherHook {
                             if (param.args == null || param.args.length < 3) {
                                 return;
                             }
-                            if (shouldEnableChinaHybridCards()) {
+                            WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
+                            if (snap.shouldEnableChinaHybrid()) {
                                 Object units = param.args[1] != null ? param.args[1] : param.args[2];
                                 WeatherHybridHelper.enrichChinaWeatherIfNeeded(
                                         cl, param.args[0], units);
-                            } else if (isActive() && "TWC".equals(sTargetCp)) {
+                            } else if (snap.isActive() && "TWC".equals(snap.cpType)) {
                                 WeatherHybridHelper.tuneRadarPrecisionForWeather(param.args[0]);
                             }
                         }
                     });
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook ConvertToWeatherEntity.invoke failed", t);
-        }
-
-        try {
-            Class<?> paramsCls = XposedHelpers.findClass(FORECAST_PROVIDER_PARAMS_CLASS, cl);
-            XposedBridge.hookAllConstructors(
-                    paramsCls,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            WeatherHybridHelper.captureTwcCredentials(param.thisObject);
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook ForecastProviderParams constructors failed", t);
-        }
-
-        try {
-            Class<?> retrofitCls = XposedHelpers.findClass(WEATHER_RETROFIT_SERVICE_CLASS, cl);
-            XposedBridge.hookAllMethods(
-                    retrofitCls,
-                    "getTwcRetrofitService",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableChinaHybridCards()) {
-                                return;
-                            }
-                            WeatherHybridHelper.captureTwcBaseUrlIfNeeded(cl, sAppContext);
-                            WeatherHybridHelper.setInTwcBaseUrl(true);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            WeatherHybridHelper.setInTwcBaseUrl(false);
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE(
-                    "WeatherHook: hook WeatherRetrofitService.getTwcRetrofitService failed", t);
-        }
-
-        try {
-            Class<?> authCls = XposedHelpers.findClass(TWC_AUTH_INTERCEPTOR_CLASS, cl);
-            XposedBridge.hookAllMethods(
-                    authCls,
-                    "intercept",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableChinaHybridCards()) {
-                                return;
-                            }
-                            WeatherHybridHelper.setInTwcAuth(true);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            WeatherHybridHelper.setInTwcAuth(false);
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook TwcAuthInterceptor.intercept failed", t);
-        }
-
-        try {
-            Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
-            for (Method m : injectorCls.getDeclaredMethods()) {
-                if (m.getParameterCount() != 0 || m.isSynthetic() || m.isBridge()) {
-                    continue;
-                }
-                String name = m.getName();
-                if (name.startsWith("getApiBaseUrl")) {
-                    HookEntry.hookExactMethod(
-                            m,
-                            new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (!WeatherHybridHelper.isInTwcBaseUrl()) {
-                                        return;
-                                    }
-                                    String baseUrl = WeatherHybridHelper.getTwcBaseUrl();
-                                    if (baseUrl != null && !baseUrl.isEmpty()) {
-                                        param.setResult(baseUrl);
-                                    }
-                                }
-
-                                @Override
-                                protected void afterHookedMethod(MethodHookParam param) {
-                                    if (!isActive()
-                                            || !"HUA".equals(sTargetCp)
-                                            || WeatherHybridHelper.isInTwcBaseUrl()) {
-                                        return;
-                                    }
-                                    Object res = param.getResult();
-                                    if (!(res instanceof String)) {
-                                        return;
-                                    }
-                                    String url = ((String) res).trim();
-                                    String huaBase = resolveHuaBaseUrl(cl);
-                                    if (huaBase == null || huaBase.isEmpty()) {
-                                        return;
-                                    }
-                                    String normUrl = url.endsWith("/") ? url : (url + "/");
-                                    if (!huaBase.equals(normUrl)) {
-                                        param.setResult(huaBase);
-                                        if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
-                                            HookEntry.logI(
-                                                    "WeatherHook: restored HUA srcBaseUrl for getApiBaseUrl");
-                                        }
-                                    }
-                                }
-                            });
-                } else if (name.startsWith("getApiKey")) {
-                    HookEntry.hookExactMethod(
-                            m,
-                            new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (!WeatherHybridHelper.isInTwcAuth()
-                                            && !WeatherHybridHelper.isInTwcFetch()) {
-                                        return;
-                                    }
-                                    String apiKey = WeatherHybridHelper.getTwcApiKey();
-                                    if (apiKey != null && !apiKey.isEmpty()) {
-                                        param.setResult(apiKey);
-                                    }
-                                }
-                            });
-                } else if (name.startsWith("getPartnerCode")) {
-                    HookEntry.hookExactMethod(
-                            m,
-                            new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (!WeatherHybridHelper.isInTwcAuth()
-                                            && !WeatherHybridHelper.isInTwcFetch()) {
-                                        return;
-                                    }
-                                    String partner = WeatherHybridHelper.getTwcPartnerCode();
-                                    if (partner != null && !partner.isEmpty()) {
-                                        param.setResult(partner);
-                                    }
-                                }
-                            });
-                } else if (name.startsWith("getCountryCode")) {
-                    HookEntry.hookExactMethod(
-                            m,
-                            new XC_MethodHook() {
-                                @Override
-                                protected void beforeHookedMethod(MethodHookParam param) {
-                                    if (!WeatherHybridHelper.isInTwcFetch()) {
-                                        return;
-                                    }
-                                    param.setResult("HK");
-                                }
-                            });
-                }
-            }
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherHook: hook NetworkServiceInjector getters failed", t);
         }
 
         try {
@@ -1229,7 +894,7 @@ public final class WeatherHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableChinaHybridCards()) {
+                            if (!WeatherGoConfig.getSnapshot().shouldEnableChinaHybrid()) {
                                 return;
                             }
                             if (isManualRefreshWorker(param.thisObject)) {
@@ -1254,53 +919,6 @@ public final class WeatherHook {
         } catch (Throwable t) {
             HookEntry.logE("WeatherHook: hook RefreshWorker failed", t);
         }
-    }
-
-    private static String resolveHuaBaseUrl(ClassLoader cl) {
-        String cached = sHuaBaseUrl;
-        if (cached != null && !cached.isEmpty()) {
-            return cached;
-        }
-        if (cl == null) {
-            return null;
-        }
-        try {
-            Class<?> injectorCls = XposedHelpers.findClass(NETWORK_SERVICE_INJECTOR_CLASS, cl);
-            Object injector = XposedHelpers.getStaticObjectField(injectorCls, "INSTANCE");
-            if (injector == null) {
-                return null;
-            }
-            Context ctx = sAppContext;
-            if (ctx == null) {
-                try {
-                    Object appObj = XposedHelpers.getObjectField(injector, "application");
-                    if (appObj instanceof Context) {
-                        ctx = (Context) appObj;
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            if (ctx == null) {
-                return null;
-            }
-            Class<?> huaProviderCls = XposedHelpers.findClass(HUA_PROVIDER_CLASS, cl);
-            Object huaProvider = XposedHelpers.getStaticObjectField(huaProviderCls, "INSTANCE");
-            Object baseUrlObj = XposedHelpers.callMethod(
-                    injector, "getBaseUrl", ctx, huaProvider);
-            if (baseUrlObj instanceof String) {
-                String trimmed = ((String) baseUrlObj).trim();
-                if (!trimmed.isEmpty()) {
-                    String normalized = trimmed.endsWith("/") ? trimmed : (trimmed + "/");
-                    sHuaBaseUrl = normalized;
-                    return normalized;
-                }
-            }
-        } catch (Throwable t) {
-            if (LOGGED_HUA_BASE_URL_FIX.compareAndSet(false, true)) {
-                HookEntry.logE("WeatherHook: resolveHuaBaseUrl failed", t);
-            }
-        }
-        return null;
     }
 
     private static boolean isManualRefreshWorker(Object worker) {
