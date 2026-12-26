@@ -3,6 +3,7 @@ package com.lapp.unlockai;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -34,6 +35,7 @@ public final class WeatherWallpaperHook {
     private static final String FEATURE_WALLPAPER = "FEATURE_WALLPAPER";
     private static final String FEATURE_DOWNLOAD = "FEATURE_DOWNLOAD";
     private static final int FEATURE_AVAILABLE = 0;
+    private static final long SCAN_RETRY_BACKOFF_MS = 15_000L;
 
     private static final Object DRESSROOM_HOOK_LOCK = new Object();
     private static final AtomicBoolean DRESSROOM_HOOKS_INSTALLED = new AtomicBoolean(false);
@@ -44,6 +46,7 @@ public final class WeatherWallpaperHook {
 
     private static volatile String sCurrentPkg = "unknown";
     private static volatile XC_LoadPackage.LoadPackageParam sLoadPackageParam;
+    private static volatile long sLastScanFailElapsedMs = 0L;
 
     private WeatherWallpaperHook() {
     }
@@ -91,9 +94,17 @@ public final class WeatherWallpaperHook {
             if (DRESSROOM_HOOKS_INSTALLED.get()) {
                 return;
             }
-            DRESSROOM_HOOKS_INSTALLED.set(true);
+            long now = SystemClock.elapsedRealtime();
+            if (sLastScanFailElapsedMs != 0L
+                    && (now - sLastScanFailElapsedMs) < SCAN_RETRY_BACKOFF_MS) {
+                return;
+            }
             DressRoomDexResolver.Anchors anchors = DressRoomDexResolver.resolve(lpparam);
             HookEntry.logI("WeatherWallpaperHook: DressRoom anchors " + anchors.summary());
+            if (anchors.scanFailed) {
+                sLastScanFailElapsedMs = SystemClock.elapsedRealtime();
+                return;
+            }
             if (anchors.hasFeatureCheck()) {
                 hookDressRoomFeatureCheck(
                         lpparam.classLoader,
@@ -112,6 +123,9 @@ public final class WeatherWallpaperHook {
                 HookEntry.logI(
                         "WeatherWallpaperHook: DressRoom model check anchor missing, skipping");
             }
+            // Mark installed ONLY after DEX resolution and both hooks are in place so
+            // concurrent callers wait inside DRESSROOM_HOOK_LOCK rather than bypassing.
+            DRESSROOM_HOOKS_INSTALLED.set(true);
         }
     }
 

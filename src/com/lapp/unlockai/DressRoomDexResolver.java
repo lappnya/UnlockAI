@@ -64,6 +64,7 @@ final class DressRoomDexResolver {
         String modelCheckMethod = "";
 
         boolean cacheHit = false;
+        boolean scanFailed = false;
         long resolveElapsedMs = 0L;
 
         boolean hasFeatureCheck() {
@@ -164,6 +165,7 @@ final class DressRoomDexResolver {
         }
 
         applyScanResults(acc, anchors);
+        anchors.scanFailed = scanFailed;
         if (!scanFailed && cacheFile != null && !apkStamp.isEmpty()) {
             writeCacheAtomic(cacheFile, apkStamp, anchors);
         }

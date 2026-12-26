@@ -92,6 +92,10 @@ final class WeatherHybridHelper {
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, Long> ACTIVE_MANUAL_WORKERS =
             new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Long> FINISHED_MANUAL_WORKERS =
+            new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Long> FAILED_MANUAL_GEN =
+            new ConcurrentHashMap<>();
     private static final AtomicLong MANUAL_REFRESH_GEN = new AtomicLong(0L);
 
     private static final AtomicBoolean LOGGED_MERGE_SUCCESS = new AtomicBoolean(false);
@@ -251,9 +255,15 @@ final class WeatherHybridHelper {
             return;
         }
         long now = SystemClock.elapsedRealtime();
-        pruneExpiredManualWorkers(now);
-        Long prev = ACTIVE_MANUAL_WORKERS.put(
-                System.identityHashCode(worker), now + MANUAL_REFRESH_WINDOW_MS);
+        pruneExpiredWorkerMap(ACTIVE_MANUAL_WORKERS, now);
+        pruneExpiredWorkerMap(FINISHED_MANUAL_WORKERS, now);
+        int workerId = System.identityHashCode(worker);
+        // Ignore final coroutine resume of a worker that already invoked success/failure/idle/cancel.
+        Long finishedUntil = FINISHED_MANUAL_WORKERS.get(workerId);
+        if (finishedUntil != null && now <= finishedUntil) {
+            return;
+        }
+        Long prev = ACTIVE_MANUAL_WORKERS.put(workerId, now + MANUAL_REFRESH_WINDOW_MS);
         // RefreshWorker.run is a suspend function and can be re-entered on coroutine resume;
         // only advance generation when a new manual worker instance starts.
         if (prev == null) {
@@ -265,14 +275,20 @@ final class WeatherHybridHelper {
         if (worker == null) {
             return;
         }
-        ACTIVE_MANUAL_WORKERS.remove(System.identityHashCode(worker));
+        int workerId = System.identityHashCode(worker);
+        Long removed = ACTIVE_MANUAL_WORKERS.remove(workerId);
+        if (removed != null) {
+            long now = SystemClock.elapsedRealtime();
+            pruneExpiredWorkerMap(FINISHED_MANUAL_WORKERS, now);
+            FINISHED_MANUAL_WORKERS.put(workerId, now + MANUAL_REFRESH_WINDOW_MS);
+        }
     }
 
-    private static void pruneExpiredManualWorkers(long now) {
-        for (Map.Entry<Integer, Long> e : ACTIVE_MANUAL_WORKERS.entrySet()) {
+    private static void pruneExpiredWorkerMap(ConcurrentHashMap<Integer, Long> map, long now) {
+        for (Map.Entry<Integer, Long> e : map.entrySet()) {
             Long deadline = e.getValue();
             if (deadline == null || now > deadline) {
-                ACTIVE_MANUAL_WORKERS.remove(e.getKey(), deadline);
+                map.remove(e.getKey(), deadline);
             }
         }
     }
@@ -282,7 +298,7 @@ final class WeatherHybridHelper {
             return 0L;
         }
         long now = SystemClock.elapsedRealtime();
-        pruneExpiredManualWorkers(now);
+        pruneExpiredWorkerMap(ACTIVE_MANUAL_WORKERS, now);
         return ACTIVE_MANUAL_WORKERS.isEmpty() ? 0L : MANUAL_REFRESH_GEN.get();
     }
 
@@ -344,8 +360,8 @@ final class WeatherHybridHelper {
             return;
         }
 
-        // Manual refresh: if this city was already fetched in the exact same manual refresh
-        // generation (e.g. second DB save of a no-pollen/winter city), reuse without re-fetching.
+        // Manual refresh: if this city was already fetched (or already failed/timed out) in
+        // the exact same manual refresh generation, avoid double-fetching or double-waiting.
         if (validEntry != null && validEntry.manualRefreshGen == manualGen) {
             if (!hasRadar) {
                 mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
@@ -354,18 +370,35 @@ final class WeatherHybridHelper {
             }
             return;
         }
+        Long failedGen = FAILED_MANUAL_GEN.get(cacheKey);
+        if (failedGen != null && failedGen == manualGen) {
+            if (validEntry != null && !hasRadar) {
+                mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
+            }
+            return;
+        }
 
         Object twcWeather = fetchTwcWeatherBlocking(cl, cacheKey, lat, lon, targetUnits);
         if (twcWeather != null) {
+            FAILED_MANUAL_GEN.remove(cacheKey);
             putTwcCache(cacheKey, twcWeather, manualGen, true);
             mergeIntoChinaWeather(cnWeather, twcWeather);
             return;
         }
 
+        recordFailedManualGen(cacheKey, manualGen);
         // Manual refresh failed/timed out: fall back to still-valid (<15m) cache so cards stay.
         if (validEntry != null) {
             mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
         }
+    }
+
+    private static void recordFailedManualGen(String key, long manualGen) {
+        if (FAILED_MANUAL_GEN.size() >= MAX_TWC_CACHE_ENTRIES
+                && !FAILED_MANUAL_GEN.containsKey(key)) {
+            FAILED_MANUAL_GEN.clear();
+        }
+        FAILED_MANUAL_GEN.put(key, manualGen);
     }
 
     private static String extractUnitKey(Object targetUnits) {
@@ -445,7 +478,7 @@ final class WeatherHybridHelper {
         InFlightTask<Object> active = existing != null ? existing : created;
 
         if (existing == null) {
-            created.workerFuture = SEARCH_EXECUTOR.submit(() -> {
+            created.workerFuture = HYBRID_EXECUTOR.submit(() -> {
                 try {
                     Object fetched = fetchTwcWeather(
                             cl, lat, lon, targetUnits, created.cancelled);

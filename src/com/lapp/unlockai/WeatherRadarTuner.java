@@ -223,7 +223,7 @@ final class WeatherRadarTuner {
         // Probe HEAD capability once against the server-supplied valid URL.
         if (sHeadSupportState == HEAD_UNKNOWN) {
             int headCheck = probeHttpStatus(baseImg, true);
-            if (headCheck < 0) {
+            if (isTransientProbeFailure(headCheck)) {
                 long failNow = System.currentTimeMillis();
                 putLodCache(
                         productKey,
@@ -252,8 +252,9 @@ final class WeatherRadarTuner {
                 bestLod = lod;
                 break;
             }
-            if (code < 0) {
-                // Network unreachable or timed out: stop immediately and enter cooldown.
+            if (isTransientProbeFailure(code)) {
+                // Network error, captive portal, auth error, rate limit, or 5xx:
+                // stop immediately and use a 10m in-memory cooldown (never lock 7 days).
                 long failNow = System.currentTimeMillis();
                 putLodCache(
                         productKey,
@@ -275,6 +276,16 @@ final class WeatherRadarTuner {
                         + " (method="
                         + (useHead ? "HEAD" : "GET-range")
                         + ")");
+    }
+
+    private static boolean isTransientProbeFailure(int httpCode) {
+        return httpCode < 0
+                || httpCode == 401
+                || httpCode == 403
+                || httpCode == 408
+                || httpCode == 429
+                || httpCode >= 500
+                || (httpCode >= 300 && httpCode < 400);
     }
 
     private static void putLodCache(String productKey, LodEntry entry) {
@@ -359,37 +370,37 @@ final class WeatherRadarTuner {
             if (DISK_LOADED.get()) {
                 return;
             }
-            DISK_LOADED.set(true);
             File file = resolveDiskCacheFile(ctx);
-            if (file == null || !file.isFile()) {
-                return;
-            }
-            long nowWallMs = System.currentTimeMillis();
-            long maxReasonableExpire = nowWallMs + SUCCESS_TTL_MS + 86_400_000L;
-            try (FileInputStream fis = new FileInputStream(file)) {
-                Properties props = new Properties();
-                props.load(fis);
-                for (String key : props.stringPropertyNames()) {
-                    String raw = props.getProperty(key);
-                    if (raw == null) {
-                        continue;
-                    }
-                    int sep = raw.indexOf('|');
-                    if (sep <= 0 || sep >= raw.length() - 1) {
-                        continue;
-                    }
-                    try {
-                        int lod = Integer.parseInt(raw.substring(0, sep).trim());
-                        long expireAt = Long.parseLong(raw.substring(sep + 1).trim());
-                        if (expireAt > nowWallMs && expireAt <= maxReasonableExpire) {
-                            LOD_CACHE.putIfAbsent(
-                                    key, new LodEntry(lod, expireAt, true, nowWallMs));
+            if (file != null && file.isFile()) {
+                long nowWallMs = System.currentTimeMillis();
+                long maxReasonableExpire = nowWallMs + SUCCESS_TTL_MS + 86_400_000L;
+                try (FileInputStream fis = new FileInputStream(file)) {
+                    Properties props = new Properties();
+                    props.load(fis);
+                    for (String key : props.stringPropertyNames()) {
+                        String raw = props.getProperty(key);
+                        if (raw == null) {
+                            continue;
                         }
-                    } catch (NumberFormatException ignored) {
+                        int sep = raw.indexOf('|');
+                        if (sep <= 0 || sep >= raw.length() - 1) {
+                            continue;
+                        }
+                        try {
+                            int lod = Integer.parseInt(raw.substring(0, sep).trim());
+                            long expireAt = Long.parseLong(raw.substring(sep + 1).trim());
+                            if (expireAt > nowWallMs && expireAt <= maxReasonableExpire) {
+                                LOD_CACHE.putIfAbsent(
+                                        key, new LodEntry(lod, expireAt, true, nowWallMs));
+                            }
+                        } catch (NumberFormatException ignored) {
+                        }
                     }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
+            // Mark loaded ONLY after populating LOD_CACHE so concurrent readers never miss.
+            DISK_LOADED.set(true);
         }
     }
 

@@ -82,6 +82,8 @@ public final class WeatherHook {
     private static final AtomicBoolean LOGGED_SETTINGS_DS = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_HUA_BASE_URL_FIX = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_TWC_STACK_ISOLATION = new AtomicBoolean(false);
+    // Scoped strictly to a single synchronous before->after invocation of getApiBaseUrl().
+    private static final ThreadLocal<Boolean> GET_BASE_URL_HANDLED_AS_TWC = new ThreadLocal<>();
 
     private static volatile String sHuaBaseUrl;
 
@@ -622,6 +624,7 @@ public final class WeatherHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
+                            GET_BASE_URL_HANDLED_AS_TWC.remove();
                             WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
                             if (!snap.shouldEnableChinaHybrid() || !isTwcCallerOnStack()) {
                                 return;
@@ -634,12 +637,18 @@ public final class WeatherHook {
                             }
                             if (baseUrl != null && !baseUrl.isEmpty()) {
                                 param.setResult(baseUrl);
+                                GET_BASE_URL_HANDLED_AS_TWC.set(Boolean.TRUE);
                                 logTwcStackIsolationOnce();
                             }
                         }
 
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
+                            Boolean handledAsTwc = GET_BASE_URL_HANDLED_AS_TWC.get();
+                            if (handledAsTwc != null) {
+                                GET_BASE_URL_HANDLED_AS_TWC.remove();
+                                return;
+                            }
                             WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot();
                             if (!snap.isActive() || !"HUA".equals(snap.cpType)) {
                                 return;
@@ -647,13 +656,6 @@ public final class WeatherHook {
                             Object res = param.getResult();
                             if (!(res instanceof String)) {
                                 return;
-                            }
-                            if (snap.shouldEnableChinaHybrid()) {
-                                String twcBase = WeatherHybridHelper.getTwcBaseUrl();
-                                if ((twcBase != null && twcBase.equals(res))
-                                        || isTwcCallerOnStack()) {
-                                    return;
-                                }
                             }
                             String huaBase = resolveHuaBaseUrl(cl);
                             if (huaBase == null || huaBase.isEmpty()) {
