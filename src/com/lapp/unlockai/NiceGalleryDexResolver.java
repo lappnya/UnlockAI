@@ -281,16 +281,24 @@ final class NiceGalleryDexResolver {
 
         try {
             List<String> apkPaths = collectApkPaths(appInfo);
+            List<DexTables> dexes = readDexes(apkPaths);
             ScanAccumulator acc = new ScanAccumulator();
-            for (String path : apkPaths) {
-                scanApk(path, acc);
+            for (DexTables t : dexes) {
+                scanVisibleWatermark(t, acc);
+                if (acc.visibleWatermarkClass != null && acc.visibleWatermarkMethod != null) {
+                    break;
+                }
             }
             if (acc.visibleWatermarkClass != null && acc.visibleWatermarkMethod != null) {
                 anchors.visibleWatermarkClass = acc.visibleWatermarkClass;
                 anchors.visibleWatermarkMethod = acc.visibleWatermarkMethod;
             }
-            resolveGates(apkPaths, anchors);
-            if (cacheFile != null && !apkStamp.isEmpty()) {
+            resolveGates(dexes, anchors);
+            if (cacheFile != null
+                    && !apkStamp.isEmpty()
+                    && (anchors.hasVisibleWatermark()
+                            || anchors.hasCreativeGates()
+                            || anchors.hasStyleGates())) {
                 writeCacheQuietly(cacheFile, apkStamp, anchors);
             }
         } catch (Throwable t) {
@@ -531,8 +539,12 @@ final class NiceGalleryDexResolver {
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
-            try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
+            File tmp = new File(parent, cacheFile.getName() + ".tmp." + Process.myPid());
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 anchors.toProperties(apkStamp).store(fos, "UnlockAI NiceGallery DEX anchor cache");
+            }
+            if (!tmp.renameTo(cacheFile)) {
+                tmp.delete();
             }
         } catch (Throwable ignored) {
         }
@@ -553,26 +565,8 @@ final class NiceGalleryDexResolver {
         return paths;
     }
 
-    private static void scanApk(String apkPath, ScanAccumulator acc) {
-        try (ZipFile zip = new ZipFile(apkPath)) {
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String name = entry.getName();
-                if (name == null || !name.startsWith("classes") || !name.endsWith(".dex")) {
-                    continue;
-                }
-                byte[] dex = readEntryBytes(zip, entry);
-                if (dex != null) {
-                    scanDexBytes(dex, acc);
-                }
-            }
-        } catch (Throwable t) {
-            HookEntry.logE("NiceGalleryDexResolver: scanApk failed for " + apkPath, t);
-        }
-    }
-
-    private static byte[] readEntryBytes(ZipFile zip, ZipEntry entry) {
+    private static byte[] readEntryBytes(ZipFile zip, ZipEntry entry)
+            throws java.io.IOException {
         long size = entry.getSize();
         int initialCap = (size > 0 && size <= 32_000_000L) ? (int) size : 65_536;
         try (InputStream is = zip.getInputStream(entry);
@@ -583,132 +577,33 @@ final class NiceGalleryDexResolver {
                 out.write(buf, 0, n);
             }
             return out.toByteArray();
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
-    private static void scanDexBytes(byte[] dex, ScanAccumulator acc) {
-        if (dex.length < 112) {
+    private static void scanVisibleWatermark(DexTables t, ScanAccumulator acc) {
+        int idxGetWm = t.findString(ANCHOR_GET_WATERMARK_BITMAP);
+        int idxSaveWm = t.findString(ANCHOR_SAVE_WATERMARK);
+        if (idxGetWm < 0 || idxSaveWm < 0) {
             return;
         }
-        if (dex[0] != 'd' || dex[1] != 'e' || dex[2] != 'x' || dex[3] != '\n') {
-            return;
-        }
-        int stringIdsSize = readU32(dex, 56);
-        int stringIdsOff = readU32(dex, 60);
-        int typeIdsSize = readU32(dex, 64);
-        int typeIdsOff = readU32(dex, 68);
-        int protoIdsSize = readU32(dex, 72);
-        int protoIdsOff = readU32(dex, 76);
-        int methodIdsSize = readU32(dex, 88);
-        int methodIdsOff = readU32(dex, 92);
-        int classDefsSize = readU32(dex, 96);
-        int classDefsOff = readU32(dex, 100);
-
-        Map<Integer, String> watchedIdxToStr = new HashMap<>();
-        for (String target : WATCHED_STRINGS) {
-            int idx = binarySearchString(dex, stringIdsSize, stringIdsOff, target);
-            if (idx >= 0) {
-                watchedIdxToStr.put(idx, target);
+        Set<Integer> strings = new HashSet<>();
+        forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
+            if (acc.visibleWatermarkClass != null || !isStatic) {
+                return;
             }
-        }
-        if (watchedIdxToStr.size() < WATCHED_STRINGS.length) {
-            return;
-        }
-
-        Map<Integer, String> typeCache = new HashMap<>();
-        int[] ulebOut = new int[2];
-
-        for (int i = 0; i < classDefsSize; i++) {
-            int defOff = classDefsOff + i * 32;
-            if (defOff + 32 > dex.length) {
-                break;
+            String[] sig = t.signature(methodIdx);
+            if (sig == null
+                    || !"(Landroid/graphics/Canvas;Landroid/content/Context;)".equals(sig[2])
+                    || !"V".equals(sig[1])) {
+                return;
             }
-            int classIdx = readU32(dex, defOff);
-            int classDataOff = readU32(dex, defOff + 24);
-            if (classDataOff == 0 || classDataOff >= dex.length) {
-                continue;
+            strings.clear();
+            readBody(t.dex, codeOff, strings, null, null);
+            if (strings.contains(idxGetWm) && strings.contains(idxSaveWm)) {
+                acc.visibleWatermarkClass = descriptorToJavaName(classDesc);
+                acc.visibleWatermarkMethod = sig[0];
             }
-
-            String classDesc = resolveTypeDescriptor(
-                    dex, typeIdsSize, typeIdsOff, stringIdsSize, stringIdsOff, classIdx, typeCache);
-            if (classDesc == null) {
-                continue;
-            }
-
-            int pos = classDataOff;
-            pos = readUleb128(dex, pos, ulebOut);
-            int staticFieldCount = ulebOut[0];
-            pos = readUleb128(dex, pos, ulebOut);
-            int instanceFieldCount = ulebOut[0];
-            pos = readUleb128(dex, pos, ulebOut);
-            int directMethodCount = ulebOut[0];
-            pos = readUleb128(dex, pos, ulebOut);
-            int virtualMethodCount = ulebOut[0];
-
-            for (int f = 0; f < staticFieldCount + instanceFieldCount; f++) {
-                pos = readUleb128(dex, pos, ulebOut);
-                pos = readUleb128(dex, pos, ulebOut);
-            }
-
-            int methodIdx = 0;
-            int totalMethods = directMethodCount + virtualMethodCount;
-            for (int m = 0; m < totalMethods; m++) {
-                if (m == directMethodCount) {
-                    methodIdx = 0;
-                }
-                pos = readUleb128(dex, pos, ulebOut);
-                methodIdx += ulebOut[0];
-                pos = readUleb128(dex, pos, ulebOut);
-                int accessFlags = ulebOut[0];
-                pos = readUleb128(dex, pos, ulebOut);
-                int codeOff = ulebOut[0];
-                if (codeOff == 0 || codeOff + 16 > dex.length) {
-                    continue;
-                }
-                boolean isStatic = (accessFlags & 0x0008) != 0;
-                if (!isStatic) {
-                    continue;
-                }
-
-                Set<String> foundStrings = new HashSet<>(2);
-                scanMethodBytecode(dex, codeOff, watchedIdxToStr, foundStrings);
-                if (foundStrings.size() < 2) {
-                    continue;
-                }
-
-                String[] methodSig = resolveMethodNameAndProto(
-                        dex,
-                        methodIdsSize,
-                        methodIdsOff,
-                        protoIdsSize,
-                        protoIdsOff,
-                        typeIdsSize,
-                        typeIdsOff,
-                        stringIdsSize,
-                        stringIdsOff,
-                        methodIdx,
-                        typeCache
-                );
-                if (methodSig == null) {
-                    continue;
-                }
-                String methodName = methodSig[0];
-                String returnType = methodSig[1];
-                String paramsJoined = methodSig[2];
-                String className = descriptorToJavaName(classDesc);
-
-                if ("(Landroid/graphics/Canvas;Landroid/content/Context;)".equals(paramsJoined)
-                        && "V".equals(returnType)
-                        && foundStrings.contains(ANCHOR_GET_WATERMARK_BITMAP)
-                        && foundStrings.contains(ANCHOR_SAVE_WATERMARK)) {
-                    acc.visibleWatermarkClass = className;
-                    acc.visibleWatermarkMethod = methodName;
-                    return;
-                }
-            }
-        }
+        });
     }
 
     /** Strips the parameters and return type from a method spec. */
@@ -722,9 +617,8 @@ final class NiceGalleryDexResolver {
      * suffixes, then classifies its short ()Z methods by call structure. Later passes collect
      * the callers, which the hook deoptimizes because these gates are easily inlined.
      */
-    static void resolveGates(List<String> apkPaths, Anchors out) {
+    static void resolveGates(List<DexTables> dexes, Anchors out) {
         GateScan scan = new GateScan();
-        List<DexTables> dexes = readDexes(apkPaths);
         for (DexTables dex : dexes) {
             scanGates(dex, scan);
         }
@@ -1155,60 +1049,6 @@ final class NiceGalleryDexResolver {
             pc += dalvikOpWidth(op);
         }
         return readsField;
-    }
-
-    private static void scanMethodBytecode(
-            byte[] dex,
-            int codeOff,
-            Map<Integer, String> watchedIdxToStr,
-            Set<String> foundStringsOut
-    ) {
-        int insnsSize = readU32(dex, codeOff + 12);
-        int insnsOff = codeOff + 16;
-        if (insnsSize <= 0 || insnsOff + insnsSize * 2 > dex.length) {
-            return;
-        }
-        int pc = 0;
-        while (pc < insnsSize) {
-            int unit = readU16(dex, insnsOff + pc * 2);
-            int op = unit & 0xFF;
-            int step;
-            if (op == 0x00) {
-                if (unit == 0x0100 && pc + 2 <= insnsSize) {
-                    int size = readU16(dex, insnsOff + (pc + 1) * 2);
-                    step = 4 + size * 2;
-                } else if (unit == 0x0200 && pc + 2 <= insnsSize) {
-                    int size = readU16(dex, insnsOff + (pc + 1) * 2);
-                    step = 2 + size * 4;
-                } else if (unit == 0x0300 && pc + 4 <= insnsSize) {
-                    int width = readU16(dex, insnsOff + (pc + 1) * 2);
-                    int count = readU32(dex, insnsOff + (pc + 2) * 2);
-                    step = 4 + ((width * count + 1) / 2);
-                } else {
-                    step = 1;
-                }
-            } else if (op == 0x1A && pc + 1 < insnsSize) {
-                int strIdx = readU16(dex, insnsOff + (pc + 1) * 2);
-                String s = watchedIdxToStr.get(strIdx);
-                if (s != null) {
-                    foundStringsOut.add(s);
-                }
-                step = 2;
-            } else if (op == 0x1B && pc + 2 < insnsSize) {
-                int strIdx = readU32(dex, insnsOff + (pc + 1) * 2);
-                String s = watchedIdxToStr.get(strIdx);
-                if (s != null) {
-                    foundStringsOut.add(s);
-                }
-                step = 3;
-            } else {
-                step = dalvikOpWidth(op);
-            }
-            if (step <= 0) {
-                break;
-            }
-            pc += step;
-        }
     }
 
     private static int dalvikOpWidth(int op) {

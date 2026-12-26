@@ -84,6 +84,7 @@ public final class NiceGalleryHook {
 
     private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object REFRESH_LOCK = new Object();
+    private static final Object CACHE_IO_LOCK = new Object();
     private static final ConcurrentHashMap<String, String> LAST_LOGGED_ACTIVE_ENDPOINT =
             new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> LAST_LOGGED_TARGET =
@@ -1102,58 +1103,70 @@ public final class NiceGalleryHook {
     }
 
     private static boolean loadLocalCache(Context ctx) {
-        File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
-        if (!cacheFile.isFile()) {
-            return false;
-        }
-        Properties props = new Properties();
-        try (FileInputStream fis = new FileInputStream(cacheFile)) {
-            props.load(fis);
-            String enabledVal = props.getProperty(CACHE_KEY_ENABLED);
-            String countryVal = props.getProperty(CACHE_KEY_COUNTRY_ISO);
-            if (enabledVal == null) {
+        synchronized (CACHE_IO_LOCK) {
+            File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
+            if (!cacheFile.isFile()) {
                 return false;
             }
-            sEnabled = Boolean.parseBoolean(enabledVal);
-            sTargetCountryIso = normalizeCountryIso(countryVal);
-            String removeWmVal = props.getProperty(CACHE_KEY_REMOVE_VISIBLE_WATERMARK);
-            sRemoveVisibleWatermark = Boolean.parseBoolean(removeWmVal);
-            sGlobalStyles = Boolean.parseBoolean(props.getProperty(CACHE_KEY_GLOBAL_STYLES));
+            Properties props = new Properties();
+            try (FileInputStream fis = new FileInputStream(cacheFile)) {
+                props.load(fis);
+                String enabledVal = props.getProperty(CACHE_KEY_ENABLED);
+                String countryVal = props.getProperty(CACHE_KEY_COUNTRY_ISO);
+                if (enabledVal == null) {
+                    return false;
+                }
+                sEnabled = Boolean.parseBoolean(enabledVal);
+                sTargetCountryIso = normalizeCountryIso(countryVal);
+                String removeWmVal = props.getProperty(CACHE_KEY_REMOVE_VISIBLE_WATERMARK);
+                sRemoveVisibleWatermark = Boolean.parseBoolean(removeWmVal);
+                sGlobalStyles = Boolean.parseBoolean(props.getProperty(CACHE_KEY_GLOBAL_STYLES));
 
-            String lastAppliedEnabledVal = props.getProperty(CACHE_KEY_LAST_APPLIED_ENABLED);
-            if (lastAppliedEnabledVal != null) {
-                sLastAppliedEnabled = Boolean.parseBoolean(lastAppliedEnabledVal);
+                String lastAppliedEnabledVal = props.getProperty(CACHE_KEY_LAST_APPLIED_ENABLED);
+                if (lastAppliedEnabledVal != null) {
+                    sLastAppliedEnabled = Boolean.parseBoolean(lastAppliedEnabledVal);
+                }
+                String lastAppliedCountryVal = props.getProperty(CACHE_KEY_LAST_APPLIED_COUNTRY);
+                if (lastAppliedCountryVal != null && !lastAppliedCountryVal.trim().isEmpty()) {
+                    sLastAppliedCountryIso = normalizeCountryIso(lastAppliedCountryVal);
+                }
+                sConfigLoaded = true;
+                return true;
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryHook: loadLocalCache failed", t);
+                return false;
             }
-            String lastAppliedCountryVal = props.getProperty(CACHE_KEY_LAST_APPLIED_COUNTRY);
-            if (lastAppliedCountryVal != null && !lastAppliedCountryVal.trim().isEmpty()) {
-                sLastAppliedCountryIso = normalizeCountryIso(lastAppliedCountryVal);
-            }
-            sConfigLoaded = true;
-            return true;
-        } catch (Throwable t) {
-            HookEntry.logE("NiceGalleryHook: loadLocalCache failed", t);
-            return false;
         }
     }
 
     private static void saveLocalCache(Context ctx) {
-        File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
-        Properties props = new Properties();
-        props.setProperty(CACHE_KEY_ENABLED, String.valueOf(sEnabled));
-        props.setProperty(CACHE_KEY_COUNTRY_ISO, sTargetCountryIso);
-        props.setProperty(
-                CACHE_KEY_REMOVE_VISIBLE_WATERMARK, String.valueOf(sRemoveVisibleWatermark));
-        props.setProperty(CACHE_KEY_GLOBAL_STYLES, String.valueOf(sGlobalStyles));
-        if (sLastAppliedEnabled != null) {
-            props.setProperty(CACHE_KEY_LAST_APPLIED_ENABLED, String.valueOf(sLastAppliedEnabled));
-        }
-        if (sLastAppliedCountryIso != null) {
-            props.setProperty(CACHE_KEY_LAST_APPLIED_COUNTRY, sLastAppliedCountryIso);
-        }
-        try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
-            props.store(fos, "UnlockAI NiceGallery config cache");
-        } catch (Throwable t) {
-            HookEntry.logE("NiceGalleryHook: saveLocalCache failed", t);
+        synchronized (CACHE_IO_LOCK) {
+            File cacheDir = ctx.getCacheDir();
+            File cacheFile = new File(cacheDir, CONFIG_CACHE_FILE);
+            File tmp = new File(cacheDir, CONFIG_CACHE_FILE + ".tmp." + Process.myPid());
+            Properties props = new Properties();
+            props.setProperty(CACHE_KEY_ENABLED, String.valueOf(sEnabled));
+            props.setProperty(CACHE_KEY_COUNTRY_ISO, sTargetCountryIso);
+            props.setProperty(
+                    CACHE_KEY_REMOVE_VISIBLE_WATERMARK, String.valueOf(sRemoveVisibleWatermark));
+            props.setProperty(CACHE_KEY_GLOBAL_STYLES, String.valueOf(sGlobalStyles));
+            if (sLastAppliedEnabled != null) {
+                props.setProperty(
+                        CACHE_KEY_LAST_APPLIED_ENABLED, String.valueOf(sLastAppliedEnabled));
+            }
+            if (sLastAppliedCountryIso != null) {
+                props.setProperty(CACHE_KEY_LAST_APPLIED_COUNTRY, sLastAppliedCountryIso);
+            }
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                props.store(fos, "UnlockAI NiceGallery config cache");
+            } catch (Throwable t) {
+                tmp.delete();
+                HookEntry.logE("NiceGalleryHook: saveLocalCache failed", t);
+                return;
+            }
+            if (!tmp.renameTo(cacheFile)) {
+                tmp.delete();
+            }
         }
     }
 
