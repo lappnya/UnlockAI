@@ -1,41 +1,29 @@
 package com.lapp.unlockai;
 
-import android.app.Application;
 import android.content.Context;
-import android.database.ContentObserver;
-import android.net.Uri;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.lang.reflect.Method;
-import java.util.Properties;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
  * Experimental Weather Wallpaper hook for DressRoom (com.samsung.android.app.dressroom)
  * and SpriteWallpaper (com.samsung.android.wallpaper.live).
+ *
  * Enables the Weather Wallpaper entry, templates, and non-AI real-time weather particle
  * effects without attempting AI image generation (CHC lacks com.samsung.android.aicore).
+ *
+ * Uses shared WeatherGoConfig and lazily resolves DressRoom obfuscated anchors ONLY when
+ * the experimental Weather Wallpaper toggle is actually enabled.
  */
 public final class WeatherWallpaperHook {
-    private static final Uri CONFIG_URI = Uri.parse("content://com.lapp.unlockai.config/weathergo");
-    private static final String CONFIG_METHOD_GET = "get_weathergo_config";
-    private static final String KEY_ENABLED = "enabled";
-    private static final String KEY_WALLPAPER_PROBE = "weathergo_wallpaper_probe";
-
+    private static final String CONFIG_CACHE_FILE =
+            "unlockai_weathergo_wallpaper_config.properties";
     private static final String FLOATING_FEATURE_CLASS =
             "com.samsung.android.feature.SemFloatingFeature";
     private static final String WALLPAPER_STYLE_KEY =
@@ -47,29 +35,15 @@ public final class WeatherWallpaperHook {
     private static final String FEATURE_DOWNLOAD = "FEATURE_DOWNLOAD";
     private static final int FEATURE_AVAILABLE = 0;
 
-    private static final String CONFIG_CACHE_FILE =
-            "unlockai_weathergo_wallpaper_config.properties";
-    private static final long INIT_SYNC_TIMEOUT_MS = 250L;
-    private static final long CONFIG_TTL_MS = 300_000L;
-    private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
-
-    private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
-    private static final Object REFRESH_LOCK = new Object();
-
-    private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
+    private static final Object DRESSROOM_HOOK_LOCK = new Object();
+    private static final AtomicBoolean DRESSROOM_HOOKS_INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_STYLE_OVERRIDE = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_FEATURE_WALLPAPER = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_FEATURE_DOWNLOAD = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_MODEL_CHECK_BYPASS = new AtomicBoolean(false);
 
     private static volatile String sCurrentPkg = "unknown";
-    private static volatile Context sAppContext;
-    private static volatile boolean sEnabled = false;
-    private static volatile boolean sWallpaperProbe = false;
-    private static volatile boolean sConfigLoaded = false;
-    private static volatile boolean sObserverRegistered = false;
-    private static volatile long sLastRefreshElapsedMs = 0L;
-    private static volatile long sLastAttemptElapsedMs = 0L;
+    private static volatile XC_LoadPackage.LoadPackageParam sLoadPackageParam;
 
     private WeatherWallpaperHook() {
     }
@@ -78,10 +52,46 @@ public final class WeatherWallpaperHook {
         if (lpparam == null || lpparam.classLoader == null) {
             return;
         }
+        sLoadPackageParam = lpparam;
         sCurrentPkg = lpparam.packageName != null ? lpparam.packageName : "unknown";
-        hookApplicationLifecycle();
+
+        WeatherGoConfig.install(
+                "WeatherWallpaperHook",
+                CONFIG_CACHE_FILE,
+                true,
+                WeatherWallpaperHook::onConfigUpdated);
+
         hookFloatingFeature(lpparam.classLoader);
-        if (DRESSROOM_PKG.equals(sCurrentPkg)) {
+    }
+
+    private static void onConfigUpdated(WeatherGoConfig.Snapshot snap) {
+        if (snap != null && snap.isWallpaperActive()) {
+            ensureDressRoomHooksInstalled();
+        }
+    }
+
+    private static boolean isProbeActive(Context hintCtx) {
+        WeatherGoConfig.Snapshot snap = WeatherGoConfig.getSnapshot(hintCtx);
+        if (snap.isWallpaperActive()) {
+            ensureDressRoomHooksInstalled();
+            return true;
+        }
+        return false;
+    }
+
+    private static void ensureDressRoomHooksInstalled() {
+        if (!DRESSROOM_PKG.equals(sCurrentPkg) || DRESSROOM_HOOKS_INSTALLED.get()) {
+            return;
+        }
+        XC_LoadPackage.LoadPackageParam lpparam = sLoadPackageParam;
+        if (lpparam == null || lpparam.classLoader == null) {
+            return;
+        }
+        synchronized (DRESSROOM_HOOK_LOCK) {
+            if (DRESSROOM_HOOKS_INSTALLED.get()) {
+                return;
+            }
+            DRESSROOM_HOOKS_INSTALLED.set(true);
             DressRoomDexResolver.Anchors anchors = DressRoomDexResolver.resolve(lpparam);
             HookEntry.logI("WeatherWallpaperHook: DressRoom anchors " + anchors.summary());
             if (anchors.hasFeatureCheck()) {
@@ -105,25 +115,6 @@ public final class WeatherWallpaperHook {
         }
     }
 
-    private static void hookApplicationLifecycle() {
-        try {
-            XposedHelpers.findAndHookMethod(
-                    Application.class,
-                    "onCreate",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            Object target = param.thisObject;
-                            if (target instanceof Application) {
-                                ensureInitialized((Application) target);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("WeatherWallpaperHook: hook Application.onCreate failed", t);
-        }
-    }
-
     private static void hookFloatingFeature(ClassLoader cl) {
         try {
             Class<?> ffCls = XposedHelpers.findClass(FLOATING_FEATURE_CLASS, cl);
@@ -138,7 +129,7 @@ public final class WeatherWallpaperHook {
                                     || !WALLPAPER_STYLE_KEY.equals(param.args[0])) {
                                 return;
                             }
-                            if (!isProbeActive()) {
+                            if (!isProbeActive(null)) {
                                 return;
                             }
                             Object res = param.getResult();
@@ -220,9 +211,7 @@ public final class WeatherWallpaperHook {
                         }
                     });
         } catch (Throwable t) {
-            HookEntry.logE(
-                    "WeatherWallpaperHook: hookDressRoomFeatureCheck failed",
-                    t);
+            HookEntry.logE("WeatherWallpaperHook: hookDressRoomFeatureCheck failed", t);
         }
     }
 
@@ -284,207 +273,6 @@ public final class WeatherWallpaperHook {
                     });
         } catch (Throwable t) {
             HookEntry.logE("WeatherWallpaperHook: hookDressRoomModelCheck failed", t);
-        }
-    }
-
-    private static void ensureInitialized(Context ctx) {
-        Context appCtx = ctx.getApplicationContext();
-        if (appCtx == null) {
-            appCtx = ctx;
-        }
-        sAppContext = appCtx;
-        registerConfigObserverOnce(appCtx);
-        if (!sConfigLoaded) {
-            loadDiskCacheIfPresent(appCtx);
-        }
-        final Context refreshCtx = appCtx;
-        if (!sConfigLoaded) {
-            try {
-                Future<?> f = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, true));
-                f.get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (Throwable ignored) {
-                // Bounded wait exceeded or interrupted; background refresh will finish & cache.
-            }
-        } else {
-            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, true));
-        }
-    }
-
-    private static void registerConfigObserverOnce(Context ctx) {
-        if (sObserverRegistered) {
-            return;
-        }
-        synchronized (REFRESH_LOCK) {
-            if (sObserverRegistered) {
-                return;
-            }
-            try {
-                ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                    @Override
-                    public void onChange(boolean selfChange) {
-                        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(ctx, true));
-                    }
-                };
-                ctx.getContentResolver().registerContentObserver(CONFIG_URI, true, observer);
-                sObserverRegistered = true;
-            } catch (Throwable t) {
-                HookEntry.logE("WeatherWallpaperHook: registerConfigObserver failed", t);
-            }
-        }
-    }
-
-    private static boolean isProbeActive() {
-        return isProbeActive(null);
-    }
-
-    private static boolean isProbeActive(Context hintCtx) {
-        ensureConfigFresh(hintCtx);
-        return sConfigLoaded && sEnabled && sWallpaperProbe;
-    }
-
-    private static void ensureConfigFresh(Context hintCtx) {
-        if (sAppContext == null && hintCtx != null) {
-            ensureInitialized(hintCtx);
-        }
-        Context ctx = resolveAppContext();
-        if (ctx == null) {
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (!sConfigLoaded) {
-            loadDiskCacheIfPresent(ctx);
-        }
-        if (!sConfigLoaded) {
-            if (now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS) {
-                if (Looper.myLooper() == Looper.getMainLooper()) {
-                    sLastAttemptElapsedMs = now;
-                    final Context refreshCtx = ctx;
-                    CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
-                } else {
-                    refreshConfigSync(ctx, false);
-                }
-            }
-            return;
-        }
-        if (now - sLastRefreshElapsedMs >= CONFIG_TTL_MS
-                && now - sLastAttemptElapsedMs >= CONFIG_TTL_MS) {
-            sLastAttemptElapsedMs = now;
-            final Context refreshCtx = ctx;
-            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
-        }
-    }
-
-    private static Context resolveAppContext() {
-        Context cached = sAppContext;
-        if (cached != null) {
-            return cached;
-        }
-        try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object app = XposedHelpers.callStaticMethod(atCls, "currentApplication");
-            if (app instanceof Application) {
-                ensureInitialized((Application) app);
-                return sAppContext;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static void refreshConfigSync(Context ctx, boolean force) {
-        long now = SystemClock.elapsedRealtime();
-        if (!force) {
-            if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                return;
-            }
-            if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                return;
-            }
-        }
-        synchronized (REFRESH_LOCK) {
-            now = SystemClock.elapsedRealtime();
-            if (!force) {
-                if (sConfigLoaded && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                    return;
-                }
-                if (!sConfigLoaded && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                    return;
-                }
-            }
-            sLastAttemptElapsedMs = now;
-            try {
-                Bundle res = ctx.getContentResolver().call(
-                        CONFIG_URI,
-                        CONFIG_METHOD_GET,
-                        null,
-                        null);
-                if (res == null) {
-                    return;
-                }
-                boolean enabled = res.getBoolean(KEY_ENABLED, false);
-                boolean wallpaperProbe = res.getBoolean(KEY_WALLPAPER_PROBE, false);
-                sEnabled = enabled;
-                sWallpaperProbe = wallpaperProbe;
-                sConfigLoaded = true;
-                sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
-                LOGGED_CONFIG_ERROR.set(false);
-                saveDiskCacheQuietly(ctx, enabled, wallpaperProbe);
-            } catch (Throwable t) {
-                if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
-                    HookEntry.logE("WeatherWallpaperHook: refreshConfigSync failed", t);
-                }
-            }
-        }
-    }
-
-    private static File resolveConfigCacheFile(Context ctx) {
-        try {
-            File cacheDir = ctx.getCacheDir();
-            return cacheDir != null ? new File(cacheDir, CONFIG_CACHE_FILE) : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void loadDiskCacheIfPresent(Context ctx) {
-        File file = resolveConfigCacheFile(ctx);
-        if (file == null || !file.isFile()) {
-            return;
-        }
-        synchronized (REFRESH_LOCK) {
-            if (sConfigLoaded) {
-                return;
-            }
-            try (FileInputStream fis = new FileInputStream(file)) {
-                Properties p = new Properties();
-                p.load(fis);
-                String enabledVal = p.getProperty(KEY_ENABLED);
-                String probeVal = p.getProperty(KEY_WALLPAPER_PROBE);
-                if (enabledVal == null || probeVal == null) {
-                    return;
-                }
-                sEnabled = Boolean.parseBoolean(enabledVal);
-                sWallpaperProbe = Boolean.parseBoolean(probeVal);
-                sConfigLoaded = true;
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static void saveDiskCacheQuietly(
-            Context ctx, boolean enabled, boolean wallpaperProbe) {
-        File file = resolveConfigCacheFile(ctx);
-        if (file == null) {
-            return;
-        }
-        try {
-            Properties p = new Properties();
-            p.setProperty(KEY_ENABLED, Boolean.toString(enabled));
-            p.setProperty(KEY_WALLPAPER_PROBE, Boolean.toString(wallpaperProbe));
-            try (FileOutputStream fos = new FileOutputStream(file)) {
-                p.store(fos, "UnlockAI WeatherWallpaper config cache");
-            }
-        } catch (Throwable ignored) {
         }
     }
 }
