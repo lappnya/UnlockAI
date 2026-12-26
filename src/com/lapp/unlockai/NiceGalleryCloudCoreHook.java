@@ -8,22 +8,24 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Points Visual Cloud Core at the region chosen in NiceGallery. The Photo Editor hands its
- * portrait, photo and pet style requests to this system app, which picks its own server.
- *
- * For any country but China its config server goes by the country of the mobile network, so the
- * reported country code alone does not decide the region. The endpoint is cached in shared
- * preferences and read again for every request, so the hook rewrites it there, as
- * {@link NiceGalleryHook} does inside the editor.
+ * Points Visual Cloud Core at the region chosen in NiceGallery at the source (request & config
+ * server fetch), without hooking ContextImpl.getSharedPreferences or spoofing endpoint save
+ * timestamps. Clearing app data or starting cold hits the selected cluster on the very first
+ * request.
  *
  * The editor decides whether that happens, see {@link NiceGalleryLink}. It keeps its style
  * edition until it restarts, so the switch itself can already differ from the IDs it sends.
@@ -35,43 +37,36 @@ public final class NiceGalleryCloudCoreHook {
     private static final String CONFIG_METHOD_GET = "get_nicegallery_config";
     private static final String KEY_COUNTRY_ISO = "nicegallery_country_iso";
 
-    private static final String CLASS_CONTEXT_IMPL = "android.app.ContextImpl";
     private static final String CLASS_SEM_SYS_PROPS = "android.os.SemSystemProperties";
     private static final String PROP_COUNTRY_ISO = "ro.csc.countryiso_code";
+    private static final String GLOBAL_CONFIG_SERVER = "scs-config-use2.bixbyllm.com";
 
     private static final String ENDPOINT_PREFS = "lvm_pref";
     private static final String PREF_ENDPOINT = "LVM_SCS_ENDPOINT_ADDRESS_KEY";
-    private static final String PREF_SAVED_AT = "LVM_SCS_ENDPOINT_LAST_SAVE_TIME_KEY";
-    private static final String PREF_LIFETIME = "LVM_SCS_ENDPOINT_NEXT_CALLABLE_TIME_OFFSET_KEY";
-    /** Region the cached endpoint was rewritten for. Absent while the app runs stock. */
+    /** Region the cached endpoint belongs to. Absent while the app runs stock. */
     private static final String PREF_REGION = "unlockai_style_region";
     private static final String STOCK_REGION = "";
     private static final String DEFAULT_REGION = "KR";
 
-    /** Own file, so that reading it does not go through the endpoint hook. */
     private static final String STATE_PREFS = "unlockai_nicegallery";
     private static final String STATE_GLOBAL_STYLES = "global_styles";
 
     private static final long SYNC_TIMEOUT_MS = 2_000L;
-    /**
-     * Shorter than one request, so every request reads the current switches. The system freezes this
-     * app while it is idle, so a content observer would only hear of a change after the next request.
-     */
     private static final long SYNC_TTL_MS = 5_000L;
 
     private static final ExecutorService SYNC_EXECUTOR = Executors.newSingleThreadExecutor();
     private static final Object RECONCILE_LOCK = new Object();
 
-    /** Region chosen in UnlockAI, or null until UnlockAI answered once. */
     private static volatile String sChosenRegion = null;
-    /** Whether the editor sends global style IDs, or null until read from the state file. */
     private static volatile Boolean sGlobalStyles = null;
-    /** Country code to report, or STOCK_REGION to leave the real one. */
     private static volatile String sRegion = STOCK_REGION;
     private static volatile long sSyncedAtMs = 0L;
-    private static String sLoggedEndpoint = null;
     private static volatile Context sContext = null;
-    private static volatile SharedPreferences sEndpointPrefs = null;
+    private static volatile String sLastEndpoint = null;
+    private static volatile Field sConfigServerField = null;
+    private static volatile String sStockConfigServer = null;
+    private static volatile String sLoggedEndpoint = null;
+    private static volatile String sLoggedConfigRewrite = null;
 
     private NiceGalleryCloudCoreHook() {
     }
@@ -83,22 +78,343 @@ public final class NiceGalleryCloudCoreHook {
             return;
         }
         try {
-            // All hooks or none: without the last one the editor would stay on stock styles
-            // while this app already used another region. So look all classes up first.
-            Class<?> props = XposedHelpers.findClass(CLASS_SEM_SYS_PROPS, lpparam.classLoader);
-            Class<?> contextImpl =
-                    XposedHelpers.findClass(CLASS_CONTEXT_IMPL, lpparam.classLoader);
-            Class<?> provider = XposedHelpers.findClass(
-                    NiceGalleryLink.CLOUD_CORE_PROVIDER, lpparam.classLoader);
-            hookEndpointPrefs(contextImpl);
+            NiceGalleryDexResolver.CloudCoreAnchors anchors =
+                    NiceGalleryDexResolver.resolveCloudCoreAnchors(lpparam);
+            HookEntry.logI("NiceGalleryCloudCoreHook: DEX anchors " + anchors.summary());
+            if (!anchors.hasEndpointHooks()) {
+                HookEntry.logI(
+                        "NiceGalleryCloudCoreHook: endpoint anchors missing, keeping stock styles");
+                return;
+            }
+            ClassLoader cl = lpparam.classLoader;
+            Class<?> props = XposedHelpers.findClass(CLASS_SEM_SYS_PROPS, cl);
+            Class<?> provider = XposedHelpers.findClass(NiceGalleryLink.CLOUD_CORE_PROVIDER, cl);
+
+            hookRequester(cl, anchors.requesterMethod);
+            hookFetchEndpoint(cl, anchors.fetchEndpointMethod);
+            hookDeviceUtils(cl, anchors.setMccMethod, anchors.setCountryCodeMethod);
             hookCountryCode(props);
             hookStyleLink(provider);
             NiceGalleryConnection.watchCloudCore(
-                    lpparam, () -> sContext, NiceGalleryCloudCoreHook::endpointInUse, SYNC_EXECUTOR);
-            HookEntry.logI("NiceGalleryCloudCoreHook: installed");
+                    lpparam,
+                    anchors.replyParser,
+                    () -> sContext,
+                    () -> sLastEndpoint,
+                    SYNC_EXECUTOR);
+            HookEntry.logI("NiceGalleryCloudCoreHook: installed (source-level)");
         } catch (Throwable t) {
             HookEntry.logE("NiceGalleryCloudCoreHook: install failed", t);
         }
+    }
+
+    private static void hookRequester(ClassLoader cl, String spec)
+            throws ReflectiveOperationException {
+        Method target = findMethodBySpecAndParams(cl, spec, 3, Context.class);
+        XposedBridge.hookMethod(
+                target,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.args == null
+                                || param.args.length < 1
+                                || !(param.args[0] instanceof Context)) {
+                            return;
+                        }
+                        try {
+                            Context ctx = (Context) param.args[0];
+                            sContext = ctx;
+                            boolean globalStyles = usesGlobalStyles(ctx);
+                            if (globalStyles) {
+                                syncIfStale(ctx);
+                            }
+                            prepareEndpointCache(ctx, globalStyles);
+                        } catch (Throwable t) {
+                            HookEntry.logE("NiceGalleryCloudCoreHook: prepare cache failed", t);
+                        }
+                    }
+                });
+    }
+
+    private static void hookFetchEndpoint(ClassLoader cl, String spec)
+            throws ReflectiveOperationException {
+        Method target = findMethodBySpecAndParams(cl, spec, 2, Context.class);
+        XposedBridge.hookMethod(
+                target,
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject == null) {
+                            return;
+                        }
+                        try {
+                            Field field = resolveConfigServerField(param.thisObject);
+                            if (field == null) {
+                                return;
+                            }
+                            Object raw = field.get(param.thisObject);
+                            String current = raw instanceof String ? ((String) raw).trim() : "";
+                            if (!current.isEmpty() && NiceGalleryHook.isChinaEndpoint(current)) {
+                                sStockConfigServer = current;
+                            }
+                            String region = sRegion;
+                            if (!region.isEmpty()) {
+                                if (current.isEmpty()
+                                        || NiceGalleryHook.isChinaEndpoint(current)) {
+                                    field.set(param.thisObject, GLOBAL_CONFIG_SERVER);
+                                    String key = current + "->" + GLOBAL_CONFIG_SERVER;
+                                    if (!key.equals(sLoggedConfigRewrite)) {
+                                        sLoggedConfigRewrite = key;
+                                        HookEntry.logI(
+                                                "NiceGalleryCloudCoreHook: config server "
+                                                        + current
+                                                        + " -> "
+                                                        + GLOBAL_CONFIG_SERVER);
+                                    }
+                                }
+                            } else if (GLOBAL_CONFIG_SERVER.equals(current)
+                                    && sStockConfigServer != null) {
+                                field.set(param.thisObject, sStockConfigServer);
+                                sLoggedConfigRewrite = null;
+                                HookEntry.logI(
+                                        "NiceGalleryCloudCoreHook: config server restored to "
+                                                + sStockConfigServer);
+                            }
+                        } catch (Throwable t) {
+                            HookEntry.logE(
+                                    "NiceGalleryCloudCoreHook: rewrite config server failed", t);
+                        }
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (param.getThrowable() != null || param.getResult() == null) {
+                            return;
+                        }
+                        try {
+                            Object result = param.getResult();
+                            Field endpointField = findSingleObjectField(result.getClass());
+                            if (endpointField == null) {
+                                return;
+                            }
+                            Object val = endpointField.get(result);
+                            if (!(val instanceof String)) {
+                                return;
+                            }
+                            String orig = ((String) val).trim();
+                            if (orig.isEmpty()) {
+                                return;
+                            }
+                            String region = sRegion;
+                            if (!region.isEmpty()) {
+                                String rewritten =
+                                        NiceGalleryHook.rewriteEndpointCluster(orig, region);
+                                if (!rewritten.equals(orig)) {
+                                    endpointField.set(result, rewritten);
+                                }
+                                sLastEndpoint = rewritten;
+                                Context ctx = sContext;
+                                if (ctx != null) {
+                                    ctx.getSharedPreferences(ENDPOINT_PREFS, Context.MODE_PRIVATE)
+                                            .edit()
+                                            .putString(PREF_REGION, region)
+                                            .apply();
+                                }
+                                if (!rewritten.equals(sLoggedEndpoint)) {
+                                    sLoggedEndpoint = rewritten;
+                                    HookEntry.logI(
+                                            "NiceGalleryCloudCoreHook: fetched endpoint locked "
+                                                    + rewritten
+                                                    + " (orig="
+                                                    + orig
+                                                    + ", region="
+                                                    + region
+                                                    + ")");
+                                }
+                            } else {
+                                sLastEndpoint = orig;
+                            }
+                        } catch (Throwable t) {
+                            HookEntry.logE(
+                                    "NiceGalleryCloudCoreHook: rewrite fetched endpoint failed", t);
+                        }
+                    }
+                });
+    }
+
+    private static void hookDeviceUtils(
+            ClassLoader cl, String setMccSpec, String setCountrySpec) {
+        if (setMccSpec != null && !setMccSpec.isEmpty()) {
+            try {
+                Method setMcc = findMethodExact(cl, setMccSpec, Context.class, Map.class);
+                XposedBridge.hookMethod(
+                        setMcc,
+                        new XC_MethodHook() {
+                            @Override
+                            @SuppressWarnings("unchecked")
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                String region = sRegion;
+                                if (!region.isEmpty() && param.getResult() instanceof Map) {
+                                    ((Map<String, Object>) param.getResult())
+                                            .put("mcc", NiceGalleryHook.mccForCountry(region));
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryCloudCoreHook: hook setMcc failed", t);
+            }
+        }
+        if (setCountrySpec != null && !setCountrySpec.isEmpty()) {
+            try {
+                Method setCountry = findMethodExact(cl, setCountrySpec, Context.class, Map.class);
+                XposedBridge.hookMethod(
+                        setCountry,
+                        new XC_MethodHook() {
+                            @Override
+                            @SuppressWarnings("unchecked")
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                String region = sRegion;
+                                if (!region.isEmpty() && param.getResult() instanceof Map) {
+                                    ((Map<String, Object>) param.getResult())
+                                            .put(
+                                                    "network-country-code",
+                                                    region.toLowerCase(Locale.US));
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryCloudCoreHook: hook setCountryCode failed", t);
+            }
+        }
+    }
+
+    private static void prepareEndpointCache(Context ctx, boolean globalStyles) {
+        synchronized (RECONCILE_LOCK) {
+            SharedPreferences prefs =
+                    ctx.getSharedPreferences(ENDPOINT_PREFS, Context.MODE_PRIVATE);
+            String cached = prefs.getString(PREF_ENDPOINT, "").trim();
+            String cachedRegion = prefs.getString(PREF_REGION, STOCK_REGION);
+
+            String region = STOCK_REGION;
+            if (globalStyles) {
+                region = sChosenRegion;
+                if (region == null) {
+                    region = cachedRegion.isEmpty() ? DEFAULT_REGION : cachedRegion;
+                }
+            }
+            sRegion = region;
+
+            if (region.isEmpty()) {
+                if (!cachedRegion.isEmpty()
+                        || (!cached.isEmpty() && !NiceGalleryHook.isChinaEndpoint(cached))) {
+                    prefs.edit().remove(PREF_ENDPOINT).remove(PREF_REGION).apply();
+                    sLastEndpoint = null;
+                    sLoggedEndpoint = null;
+                    HookEntry.logI(
+                            "NiceGalleryCloudCoreHook: dropped endpoint "
+                                    + cached
+                                    + ", back to stock");
+                } else {
+                    sLastEndpoint = cached.isEmpty() ? null : cached;
+                }
+                return;
+            }
+
+            String desiredCluster = NiceGalleryHook.clusterForCountry(region);
+            boolean mismatch =
+                    NiceGalleryHook.isChinaEndpoint(cached)
+                            || !cached.toLowerCase(Locale.US).contains("-" + desiredCluster + ".")
+                            || (!cachedRegion.isEmpty() && !region.equals(cachedRegion));
+            if (!cached.isEmpty() && mismatch) {
+                prefs.edit().remove(PREF_ENDPOINT).putString(PREF_REGION, region).apply();
+                sLastEndpoint = null;
+                sLoggedEndpoint = null;
+                HookEntry.logI(
+                        "NiceGalleryCloudCoreHook: cleared mismatched endpoint "
+                                + cached
+                                + " for region "
+                                + region);
+            } else if (!cached.isEmpty()) {
+                if (!region.equals(cachedRegion)) {
+                    prefs.edit().putString(PREF_REGION, region).apply();
+                }
+                sLastEndpoint = cached;
+            } else {
+                sLastEndpoint = null;
+            }
+        }
+    }
+
+    private static Field resolveConfigServerField(Object target) {
+        Field cached = sConfigServerField;
+        if (cached != null) {
+            return cached;
+        }
+        for (Field f : target.getClass().getDeclaredFields()) {
+            if (Modifier.isStatic(f.getModifiers())) {
+                continue;
+            }
+            Class<?> type = f.getType();
+            if (type != Object.class && type != String.class) {
+                continue;
+            }
+            try {
+                f.setAccessible(true);
+                Object val = f.get(target);
+                if (val instanceof String) {
+                    String s = ((String) val).toLowerCase(Locale.US);
+                    if (s.contains("bixbyllm") || s.contains("scs-config")) {
+                        sConfigServerField = f;
+                        return f;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Field findSingleObjectField(Class<?> cls) {
+        Field match = null;
+        for (Field f : cls.getDeclaredFields()) {
+            if (Modifier.isStatic(f.getModifiers())) {
+                continue;
+            }
+            Class<?> type = f.getType();
+            if (type == Object.class || type == String.class) {
+                if (match != null) {
+                    return null;
+                }
+                match = f;
+            }
+        }
+        if (match != null) {
+            match.setAccessible(true);
+        }
+        return match;
+    }
+
+    private static Method findMethodBySpecAndParams(
+            ClassLoader cl, String spec, int paramCount, Class<?> firstParam)
+            throws ReflectiveOperationException {
+        int hash = spec.indexOf('#');
+        Class<?> cls = Class.forName(spec.substring(0, hash), false, cl);
+        String name = spec.substring(hash + 1);
+        for (Method m : cls.getDeclaredMethods()) {
+            if (m.getName().equals(name)
+                    && m.getParameterCount() == paramCount
+                    && m.getParameterTypes()[0] == firstParam) {
+                return m;
+            }
+        }
+        throw new NoSuchMethodException(spec);
+    }
+
+    private static Method findMethodExact(ClassLoader cl, String spec, Class<?>... params)
+            throws ReflectiveOperationException {
+        int hash = spec.indexOf('#');
+        Class<?> cls = Class.forName(spec.substring(0, hash), false, cl);
+        String name = spec.substring(hash + 1);
+        return cls.getDeclaredMethod(name, params);
     }
 
     private static void hookStyleLink(Class<?> provider) {
@@ -155,34 +471,6 @@ public final class NiceGalleryCloudCoreHook {
         return globalStyles;
     }
 
-    private static void hookEndpointPrefs(Class<?> contextImpl) {
-        XposedHelpers.findAndHookMethod(
-                contextImpl,
-                "getSharedPreferences",
-                String.class,
-                int.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (ENDPOINT_PREFS.equals(param.args[0])
-                                && param.getResult() instanceof SharedPreferences) {
-                            try {
-                                Context ctx = (Context) param.thisObject;
-                                sContext = ctx;
-                                sEndpointPrefs = (SharedPreferences) param.getResult();
-                                boolean globalStyles = usesGlobalStyles(ctx);
-                                if (globalStyles) {
-                                    syncIfStale(ctx);
-                                }
-                                reconcile(sEndpointPrefs, globalStyles);
-                            } catch (Throwable t) {
-                                HookEntry.logE("NiceGalleryCloudCoreHook: reconcile failed", t);
-                            }
-                        }
-                    }
-                });
-    }
-
     private static void hookCountryCode(Class<?> props) {
         XC_MethodHook country = new XC_MethodHook() {
             @Override
@@ -199,75 +487,6 @@ public final class NiceGalleryCloudCoreHook {
         XposedHelpers.findAndHookMethod(props, "getCountryIso", country);
         XposedHelpers.findAndHookMethod(props, "get", String.class, country);
         XposedHelpers.findAndHookMethod(props, "get", String.class, String.class, country);
-    }
-
-    /** Reads past the hook, which would rewrite the endpoint that the last request used. */
-    private static String endpointInUse() {
-        SharedPreferences prefs = sEndpointPrefs;
-        return prefs == null ? null : prefs.getString(PREF_ENDPOINT, "");
-    }
-
-    /** Moves the cached endpoint to the chosen region, or lets the app fetch its own again. */
-    private static void reconcile(SharedPreferences prefs, boolean globalStyles) {
-        synchronized (RECONCILE_LOCK) {
-            String cachedRegion = prefs.getString(PREF_REGION, STOCK_REGION);
-            String region = STOCK_REGION;
-            if (globalStyles) {
-                region = sChosenRegion;
-                if (region == null) {
-                    // UnlockAI did not answer yet. Stay with the region of the cached endpoint.
-                    region = cachedRegion.isEmpty() ? DEFAULT_REGION : cachedRegion;
-                }
-            }
-            sRegion = region;
-            String endpoint = prefs.getString(PREF_ENDPOINT, "");
-            if (region.isEmpty()) {
-                if (!cachedRegion.isEmpty()) {
-                    prefs.edit().remove(PREF_ENDPOINT).remove(PREF_REGION).apply();
-                    HookEntry.logI(
-                            "NiceGalleryCloudCoreHook: dropped endpoint "
-                                    + endpoint
-                                    + ", back to stock");
-                }
-                return;
-            }
-
-            // An empty endpoint stays empty. The app then fetches one, which may belong to
-            // another region for that single request, and the next read rewrites it.
-            String target = NiceGalleryHook.rewriteEndpointCluster(endpoint, region);
-            SharedPreferences.Editor editor = prefs.edit();
-            boolean edited = false;
-            if (!target.equals(endpoint)) {
-                editor.putString(PREF_ENDPOINT, target);
-                edited = true;
-            }
-            if (!region.equals(cachedRegion)) {
-                editor.putString(PREF_REGION, region);
-                edited = true;
-            }
-            // An expired endpoint would be replaced by whatever region the config server picks.
-            long now = System.currentTimeMillis();
-            long lifetime = prefs.getLong(PREF_LIFETIME, 0L);
-            if (!target.isEmpty()
-                    && lifetime > 0L
-                    && now - prefs.getLong(PREF_SAVED_AT, 0L) > lifetime / 2L) {
-                editor.putLong(PREF_SAVED_AT, now);
-                edited = true;
-            }
-            if (edited) {
-                editor.apply();
-            }
-            if (!target.isEmpty() && !target.equals(sLoggedEndpoint)) {
-                sLoggedEndpoint = target;
-                HookEntry.logI(
-                        "NiceGalleryCloudCoreHook: endpoint "
-                                + target
-                                + " (was "
-                                + endpoint
-                                + "), region "
-                                + region);
-            }
-        }
     }
 
     /** Waits for the chosen region, except on the main thread. */

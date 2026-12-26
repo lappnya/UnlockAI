@@ -36,10 +36,78 @@ final class NiceGalleryDexResolver {
     private static final String CACHE_REL_PATH = "cache/unlockai_nicegallery_anchors.properties";
     private static final String CLOUD_CORE_CACHE_REL_PATH =
             "cache/unlockai_cloudcore_anchors.properties";
-    private static final String CLOUD_CORE_SCHEMA_VER = "1";
+    private static final String CLOUD_CORE_SCHEMA_VER = "2";
     private static final String ANCHOR_VCC_SERVER_LOG = "Server log:\n";
     private static final String ANCHOR_VCC_SERVER_LATENCY = "scsServerLatency";
     private static final String ANCHOR_VCC_UPLOAD_LATENCY = "dataReceivedElapsedTime";
+    private static final String ANCHOR_VCC_LVM_PREF = "lvm_pref";
+    private static final String ANCHOR_VCC_ENDPOINT_KEY = "LVM_SCS_ENDPOINT_ADDRESS_KEY";
+    private static final String ANCHOR_VCC_TRY_GET_ENDPOINT =
+            "Try to get endpoint info from config server # ";
+    private static final String ANCHOR_VCC_GET_ENDPOINT =
+            "Get endpoint info from config server";
+    private static final String ANCHOR_VCC_NEXT_CALLABLE = "Next callable time(ms) is ";
+    private static final String ANCHOR_VCC_SET_MCC = "@setMcc, sim operator: ";
+    private static final String ANCHOR_VCC_MCC_KEY = "mcc";
+    private static final String ANCHOR_VCC_SET_COUNTRY = "@setCountryCode, network countryISO : ";
+    private static final String ANCHOR_VCC_COUNTRY_KEY = "network-country-code";
+
+    static final class CloudCoreAnchors {
+        String replyParser = "";
+        String requesterMethod = "";
+        String fetchEndpointMethod = "";
+        String setMccMethod = "";
+        String setCountryCodeMethod = "";
+        boolean cacheHit = false;
+
+        boolean hasEndpointHooks() {
+            return !requesterMethod.isEmpty() && !fetchEndpointMethod.isEmpty();
+        }
+
+        boolean hasReplyParser() {
+            return !replyParser.isEmpty();
+        }
+
+        boolean allFound() {
+            return hasReplyParser()
+                    && hasEndpointHooks()
+                    && !setMccMethod.isEmpty()
+                    && !setCountryCodeMethod.isEmpty();
+        }
+
+        Properties toProperties(String apkStamp) {
+            Properties p = new Properties();
+            p.setProperty(KEY_SCHEMA_VER, CLOUD_CORE_SCHEMA_VER);
+            p.setProperty(KEY_APK_STAMP, apkStamp);
+            p.setProperty("replyParser", replyParser);
+            p.setProperty("requesterMethod", requesterMethod);
+            p.setProperty("fetchEndpointMethod", fetchEndpointMethod);
+            p.setProperty("setMccMethod", setMccMethod);
+            p.setProperty("setCountryCodeMethod", setCountryCodeMethod);
+            return p;
+        }
+
+        void loadFrom(Properties p) {
+            replyParser = Anchors.getOrEmpty(p, "replyParser");
+            requesterMethod = Anchors.getOrEmpty(p, "requesterMethod");
+            fetchEndpointMethod = Anchors.getOrEmpty(p, "fetchEndpointMethod");
+            setMccMethod = Anchors.getOrEmpty(p, "setMccMethod");
+            setCountryCodeMethod = Anchors.getOrEmpty(p, "setCountryCodeMethod");
+        }
+
+        String summary() {
+            return "cacheHit=" + cacheHit
+                    + ", requester=" + orMissing(requesterMethod)
+                    + ", fetchEndpoint=" + orMissing(fetchEndpointMethod)
+                    + ", setMcc=" + orMissing(setMccMethod)
+                    + ", setCountryCode=" + orMissing(setCountryCodeMethod)
+                    + ", replyParser=" + orMissing(replyParser);
+        }
+
+        private static String orMissing(String value) {
+            return value.isEmpty() ? "<missing>" : value;
+        }
+    }
     private static final String KEY_APK_STAMP = "apk_stamp";
     private static final String KEY_SCHEMA_VER = "schema_ver";
     private static final String SCHEMA_VER = "3";
@@ -233,9 +301,10 @@ final class NiceGalleryDexResolver {
         return anchors;
     }
 
-    static String resolveCloudCoreReplyParser(XC_LoadPackage.LoadPackageParam lpparam) {
+    static CloudCoreAnchors resolveCloudCoreAnchors(XC_LoadPackage.LoadPackageParam lpparam) {
+        CloudCoreAnchors out = new CloudCoreAnchors();
         if (lpparam == null || lpparam.appInfo == null) {
-            return null;
+            return out;
         }
         ApplicationInfo appInfo = lpparam.appInfo;
         String apkStamp = buildApkStamp(appInfo);
@@ -248,10 +317,10 @@ final class NiceGalleryDexResolver {
                 p.load(fis);
                 if (CLOUD_CORE_SCHEMA_VER.equals(p.getProperty(KEY_SCHEMA_VER))
                         && apkStamp.equals(p.getProperty(KEY_APK_STAMP))) {
-                    String cls = Anchors.getOrEmpty(p, "replyParserClass");
-                    String method = Anchors.getOrEmpty(p, "replyParserMethod");
-                    if (!cls.isEmpty() && !method.isEmpty()) {
-                        return cls + "#" + method;
+                    out.loadFrom(p);
+                    if (out.hasEndpointHooks() || out.hasReplyParser()) {
+                        out.cacheHit = true;
+                        return out;
                     }
                 }
             } catch (Throwable ignored) {
@@ -259,12 +328,11 @@ final class NiceGalleryDexResolver {
             }
         }
         if (appInfo.sourceDir == null || appInfo.sourceDir.isEmpty()) {
-            return null;
+            return out;
         }
-        final String[] found = new String[2];
         try (ZipFile zip = new ZipFile(appInfo.sourceDir)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements() && found[0] == null) {
+            while (entries.hasMoreElements() && !out.allFound()) {
                 ZipEntry entry = entries.nextElement();
                 String name = entry.getName();
                 if (name == null || !name.startsWith("classes") || !name.endsWith(".dex")) {
@@ -275,72 +343,147 @@ final class NiceGalleryDexResolver {
                     continue;
                 }
                 DexTables t = new DexTables(dex);
-                int idxServerLog = t.findString(ANCHOR_VCC_SERVER_LOG);
-                int idxServerLatency = t.findString(ANCHOR_VCC_SERVER_LATENCY);
-                int idxUploadLatency = t.findString(ANCHOR_VCC_UPLOAD_LATENCY);
-                if (idxServerLog < 0 || idxServerLatency < 0 || idxUploadLatency < 0) {
+                int idxServerLog = out.replyParser.isEmpty() ? t.findString(ANCHOR_VCC_SERVER_LOG) : -1;
+                int idxServerLatency = out.replyParser.isEmpty() ? t.findString(ANCHOR_VCC_SERVER_LATENCY) : -1;
+                int idxUploadLatency = out.replyParser.isEmpty() ? t.findString(ANCHOR_VCC_UPLOAD_LATENCY) : -1;
+                int idxLvmPref = out.requesterMethod.isEmpty() ? t.findString(ANCHOR_VCC_LVM_PREF) : -1;
+                int idxEndpointKey = out.requesterMethod.isEmpty() ? t.findString(ANCHOR_VCC_ENDPOINT_KEY) : -1;
+                int idxTryGet = out.requesterMethod.isEmpty() ? t.findString(ANCHOR_VCC_TRY_GET_ENDPOINT) : -1;
+                int idxGetEndpoint = out.fetchEndpointMethod.isEmpty() ? t.findString(ANCHOR_VCC_GET_ENDPOINT) : -1;
+                int idxNextCallable = out.fetchEndpointMethod.isEmpty() ? t.findString(ANCHOR_VCC_NEXT_CALLABLE) : -1;
+                int idxSetMcc = out.setMccMethod.isEmpty() ? t.findString(ANCHOR_VCC_SET_MCC) : -1;
+                int idxMccKey = out.setMccMethod.isEmpty() ? t.findString(ANCHOR_VCC_MCC_KEY) : -1;
+                int idxSetCountry = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_SET_COUNTRY) : -1;
+                int idxCountryKey = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_COUNTRY_KEY) : -1;
+
+                boolean lookReply = idxServerLog >= 0 && idxServerLatency >= 0 && idxUploadLatency >= 0;
+                boolean lookRequester = idxLvmPref >= 0 && idxEndpointKey >= 0 && idxTryGet >= 0;
+                boolean lookFetch = idxGetEndpoint >= 0 && idxNextCallable >= 0;
+                boolean lookMcc = idxSetMcc >= 0 && idxMccKey >= 0;
+                boolean lookCountry = idxSetCountry >= 0 && idxCountryKey >= 0;
+                if (!lookReply && !lookRequester && !lookFetch && !lookMcc && !lookCountry) {
                     continue;
                 }
+
                 Set<Integer> strings = new HashSet<>();
                 forEachMethod(t, null, (classDesc, methodIdx, isStatic, codeOff) -> {
-                    if (found[0] != null || isStatic) {
+                    if (out.allFound()) {
                         return;
                     }
                     String[] sig = t.signature(methodIdx);
-                    if (sig == null
-                            || !"(Ljava/lang/Object;)".equals(sig[2])
-                            || !"Ljava/lang/Object;".equals(sig[1])) {
+                    if (sig == null) {
+                        return;
+                    }
+                    boolean wantReply = lookReply
+                            && out.replyParser.isEmpty()
+                            && !isStatic
+                            && "(Ljava/lang/Object;)".equals(sig[2])
+                            && "Ljava/lang/Object;".equals(sig[1]);
+                    boolean wantRequester = lookRequester
+                            && out.requesterMethod.isEmpty()
+                            && !isStatic
+                            && sig[2].startsWith("(Landroid/content/Context;")
+                            && "Ljava/lang/Object;".equals(sig[1])
+                            && countParams(sig[2]) == 3;
+                    boolean wantFetch = lookFetch
+                            && out.fetchEndpointMethod.isEmpty()
+                            && !isStatic
+                            && sig[2].startsWith("(Landroid/content/Context;")
+                            && !"V".equals(sig[1])
+                            && countParams(sig[2]) == 2;
+                    boolean wantMcc = lookMcc
+                            && out.setMccMethod.isEmpty()
+                            && isStatic
+                            && "(Landroid/content/Context;Ljava/util/Map;)".equals(sig[2])
+                            && "Ljava/util/Map;".equals(sig[1]);
+                    boolean wantCountry = lookCountry
+                            && out.setCountryCodeMethod.isEmpty()
+                            && isStatic
+                            && "(Landroid/content/Context;Ljava/util/Map;)".equals(sig[2])
+                            && "Ljava/util/Map;".equals(sig[1]);
+                    if (!wantReply && !wantRequester && !wantFetch && !wantMcc && !wantCountry) {
                         return;
                     }
                     strings.clear();
                     readBody(t.dex, codeOff, strings, null, null);
-                    if (strings.contains(idxServerLog)
+                    String spec = descriptorToJavaName(classDesc) + "#" + sig[0];
+                    if (wantReply
+                            && strings.contains(idxServerLog)
                             && strings.contains(idxServerLatency)
                             && strings.contains(idxUploadLatency)) {
-                        found[0] = descriptorToJavaName(classDesc);
-                        found[1] = sig[0];
+                        out.replyParser = spec;
+                    }
+                    if (wantRequester
+                            && strings.contains(idxLvmPref)
+                            && strings.contains(idxEndpointKey)
+                            && strings.contains(idxTryGet)) {
+                        out.requesterMethod = spec;
+                    }
+                    if (wantFetch
+                            && strings.contains(idxGetEndpoint)
+                            && strings.contains(idxNextCallable)) {
+                        out.fetchEndpointMethod = spec;
+                    }
+                    if (wantMcc
+                            && strings.contains(idxSetMcc)
+                            && strings.contains(idxMccKey)) {
+                        out.setMccMethod = spec;
+                    }
+                    if (wantCountry
+                            && strings.contains(idxSetCountry)
+                            && strings.contains(idxCountryKey)) {
+                        out.setCountryCodeMethod = spec;
                     }
                 });
             }
         } catch (Throwable t) {
             HookEntry.logE(
-                    "NiceGalleryDexResolver: VisualCloudCore reply parser scan failed", t);
-            return null;
+                    "NiceGalleryDexResolver: VisualCloudCore anchor scan failed", t);
+            return out;
         }
-        if (found[0] == null || found[1] == null) {
-            return null;
+        if (cacheFile != null && !apkStamp.isEmpty()
+                && (out.hasEndpointHooks() || out.hasReplyParser())) {
+            writeCloudCoreCacheAtomic(cacheFile, apkStamp, out);
         }
-        if (cacheFile != null && !apkStamp.isEmpty()) {
-            writePropertiesAtomic(
-                    cacheFile,
-                    CLOUD_CORE_SCHEMA_VER,
-                    apkStamp,
-                    found[0],
-                    found[1]);
-        }
-        return found[0] + "#" + found[1];
+        return out;
     }
 
-    private static void writePropertiesAtomic(
+    private static int countParams(String paramsDesc) {
+        int count = 0;
+        int i = 1;
+        while (i < paramsDesc.length() && paramsDesc.charAt(i) != ')') {
+            char c = paramsDesc.charAt(i);
+            if (c == 'L') {
+                int semi = paramsDesc.indexOf(';', i);
+                if (semi < 0) {
+                    break;
+                }
+                i = semi + 1;
+                count++;
+            } else if (c == '[') {
+                i++;
+            } else {
+                i++;
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void writeCloudCoreCacheAtomic(
             File cacheFile,
-            String schemaVer,
             String apkStamp,
-            String cls,
-            String method
+            CloudCoreAnchors anchors
     ) {
         try {
             File parent = cacheFile.getParentFile();
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
-            Properties p = new Properties();
-            p.setProperty(KEY_SCHEMA_VER, schemaVer);
-            p.setProperty(KEY_APK_STAMP, apkStamp);
-            p.setProperty("replyParserClass", cls);
-            p.setProperty("replyParserMethod", method);
             File tmp = new File(parent, cacheFile.getName() + ".tmp." + Process.myPid());
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                p.store(fos, "UnlockAI VisualCloudCore DEX anchor cache");
+                anchors.toProperties(apkStamp)
+                        .store(fos, "UnlockAI VisualCloudCore DEX anchor cache");
             }
             if (!tmp.renameTo(cacheFile)) {
                 tmp.delete();

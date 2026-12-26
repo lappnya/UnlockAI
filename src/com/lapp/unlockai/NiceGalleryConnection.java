@@ -65,12 +65,12 @@ final class NiceGalleryConnection {
 
     static void watchCloudCore(
             XC_LoadPackage.LoadPackageParam lpparam,
+            String spec,
             Supplier<Context> context,
             Supplier<String> server,
             Executor executor) {
         try {
-            String spec = NiceGalleryDexResolver.resolveCloudCoreReplyParser(lpparam);
-            if (spec == null) {
+            if (spec == null || spec.isEmpty()) {
                 HookEntry.logI(
                         "NiceGalleryConnection: VisualCloudCore reply parser anchor not found,"
                                 + " skipping");

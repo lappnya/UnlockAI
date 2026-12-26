@@ -1279,7 +1279,7 @@ public final class NiceGalleryHook {
         return raw.trim().toUpperCase(Locale.US);
     }
 
-    private static boolean isChinaEndpoint(String endpoint) {
+    static boolean isChinaEndpoint(String endpoint) {
         if (endpoint == null) {
             return false;
         }
@@ -1287,7 +1287,7 @@ public final class NiceGalleryHook {
         return lower.contains("cnn1") || lower.contains(".com.cn");
     }
 
-    private static String mccForCountry(String country) {
+    static String mccForCountry(String country) {
         if (country == null) {
             return "310";
         }
@@ -1308,7 +1308,7 @@ public final class NiceGalleryHook {
         }
     }
 
-    private static String clusterForCountry(String country) {
+    static String clusterForCountry(String country) {
         if (country == null) {
             return "use2";
         }
