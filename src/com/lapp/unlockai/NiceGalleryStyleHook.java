@@ -73,6 +73,7 @@ final class NiceGalleryStyleHook {
             Map.entry("studio9", "style13"));
 
     private static final AtomicBoolean LOGGED_MENU = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_GEMPIX_ERROR = new AtomicBoolean(false);
 
     private NiceGalleryStyleHook() {
     }
@@ -180,9 +181,16 @@ final class NiceGalleryStyleHook {
                         || aiVersion(versionLoader) < GEMPIX_MIN_AI_VERSION) {
                     return;
                 }
-                Object gempix = XposedHelpers.getStaticObjectField(
-                        XposedHelpers.findClass(CLASS_SERVICE_VERSION, versionLoader), "GEMPIX");
-                XposedHelpers.callMethod(param.thisObject, "setServiceVersion", gempix);
+                try {
+                    Object gempix = XposedHelpers.getStaticObjectField(
+                            XposedHelpers.findClass(CLASS_SERVICE_VERSION, versionLoader),
+                            "GEMPIX");
+                    XposedHelpers.callMethod(param.thisObject, "setServiceVersion", gempix);
+                } catch (Throwable t) {
+                    if (LOGGED_GEMPIX_ERROR.compareAndSet(false, true)) {
+                        HookEntry.logE("NiceGalleryHook: set GEMPIX service version failed", t);
+                    }
+                }
             }
         });
     }

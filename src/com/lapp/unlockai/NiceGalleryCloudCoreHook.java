@@ -114,10 +114,15 @@ public final class NiceGalleryCloudCoreHook {
                             return;
                         }
                         Context ctx = ((ContentProvider) param.thisObject).getContext();
-                        if (NiceGalleryLink.PATH_GLOBAL.equals(message)) {
-                            rememberStyles(ctx, true);
-                        } else if (NiceGalleryLink.PATH_STOCK.equals(message)) {
-                            rememberStyles(ctx, false);
+                        if (NiceGalleryLink.PATH_GLOBAL.equals(message)
+                                || NiceGalleryLink.PATH_STOCK.equals(message)) {
+                            if (ctx == null) {
+                                HookEntry.logI(
+                                        "NiceGalleryCloudCoreHook: provider context null for "
+                                                + message);
+                                return;
+                            }
+                            rememberStyles(ctx, NiceGalleryLink.PATH_GLOBAL.equals(message));
                         }
                         param.setResult(NiceGalleryLink.ANSWER);
                     }
@@ -242,8 +247,10 @@ public final class NiceGalleryCloudCoreHook {
             }
             // An expired endpoint would be replaced by whatever region the config server picks.
             long now = System.currentTimeMillis();
+            long lifetime = prefs.getLong(PREF_LIFETIME, 0L);
             if (!target.isEmpty()
-                    && now - prefs.getLong(PREF_SAVED_AT, 0L) > prefs.getLong(PREF_LIFETIME, 0L) / 2) {
+                    && lifetime > 0L
+                    && now - prefs.getLong(PREF_SAVED_AT, 0L) > lifetime / 2L) {
                 editor.putLong(PREF_SAVED_AT, now);
                 edited = true;
             }

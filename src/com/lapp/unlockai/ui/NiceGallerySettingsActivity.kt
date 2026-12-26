@@ -11,7 +11,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.format.DateUtils
 import android.text.style.ForegroundColorSpan
-import android.util.TypedValue
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -340,10 +339,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         } else {
             "上次连接：" + connections.joinToString("，")
         }
-        val color = TypedValue().let {
-            ctx.theme.resolveAttribute(android.R.attr.textColorSecondary, it, true)
-            ContextCompat.getColor(ctx, it.resourceId)
-        }
+        val color = ContextCompat.getColor(ctx, R.color.notisum_sub_text)
         return SpannableStringBuilder(server).append("\n")
             .append(line, ForegroundColorSpan(color), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }

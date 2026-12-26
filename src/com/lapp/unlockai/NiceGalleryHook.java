@@ -109,6 +109,7 @@ public final class NiceGalleryHook {
     private static volatile boolean sStylesHooked = false;
     /** The answer of Visual Cloud Core, asked once per process. */
     private static FutureTask<Boolean> sStyleAnswer = null;
+    private static Boolean sAnnouncedGlobalStyles = null;
     private static volatile Boolean sStylesOpen = null;
     /** Used on the main thread only. */
     private static int sOpenActivities = 0;
@@ -400,9 +401,10 @@ public final class NiceGalleryHook {
     /** Asks early and in the background, because Visual Cloud Core may have to start first. */
     private static FutureTask<Boolean> announceStyles(boolean globalStyles) {
         synchronized (REFRESH_LOCK) {
-            if (sStyleAnswer == null) {
+            boolean global = globalStyles && sStylesHooked;
+            if (sStyleAnswer == null || !Boolean.valueOf(global).equals(sAnnouncedGlobalStyles)) {
                 Context ctx = sAppContext;
-                boolean global = globalStyles && sStylesHooked;
+                sAnnouncedGlobalStyles = global;
                 sStyleAnswer = new FutureTask<>(() -> NiceGalleryLink.announce(ctx, global));
                 new Thread(sStyleAnswer, "UnlockAI-styles").start();
             }
@@ -965,6 +967,8 @@ public final class NiceGalleryHook {
         if (!sStylesHooked) {
             // Without the gates nobody else would tell Visual Cloud Core to go back to stock.
             announceStyles(false);
+        } else if (sConfigLoaded) {
+            announceStyles(sGlobalStyles);
         }
     }
 
@@ -1085,6 +1089,9 @@ public final class NiceGalleryHook {
                 ClassLoader cl = sTargetClassLoader;
                 if (cl != null && !"init_sync".equals(reason)) {
                     reconcileAllEndpointCaches(ctx, cl, "config_change:" + reason);
+                }
+                if (isOutdated()) {
+                    restartIfOutdated(RESTART_DELAY_MS);
                 }
             }
         } catch (Throwable t) {
