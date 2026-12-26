@@ -1,5 +1,6 @@
 package com.lapp.unlockai;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.database.ContentObserver;
@@ -8,6 +9,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -16,13 +18,20 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
@@ -40,8 +49,9 @@ public final class NiceGalleryHook {
     private static final String KEY_COUNTRY_ISO = "nicegallery_country_iso";
     private static final String KEY_REMOVE_VISIBLE_WATERMARK =
             "nicegallery_remove_visible_watermark";
+    private static final String KEY_GLOBAL_STYLES = "nicegallery_global_styles";
 
-    private static final String DEFAULT_COUNTRY_ISO = "US";
+    private static final String DEFAULT_COUNTRY_ISO = "KR";
     private static final String GLOBAL_CONFIG_SERVER = "scs-config-use2.bixbyllm.com";
     private static final String CLASS_SEM_SYS_PROPS = "android.os.SemSystemProperties";
     private static final String CLASS_SCS_CONFIG =
@@ -60,8 +70,15 @@ public final class NiceGalleryHook {
     private static final String CACHE_KEY_LAST_APPLIED_ENABLED = "last_applied_enabled";
     private static final String CACHE_KEY_LAST_APPLIED_COUNTRY = "last_applied_country_iso";
     private static final String CACHE_KEY_REMOVE_VISIBLE_WATERMARK = "remove_visible_watermark";
+    private static final String CACHE_KEY_GLOBAL_STYLES = "global_styles";
 
     private static final long INIT_SYNC_TIMEOUT_MS = 250L;
+    private static final long STYLE_ANSWER_TIMEOUT_MS = 2_500L;
+    private static final long LATCH_MAX_AGE_MS = 1_000L;
+    /** Lets the answer to the settings page go out first. */
+    private static final long RESTART_DELAY_MS = 300L;
+    /** Lets a save that the user left behind finish, but ends before the system freezes the app. */
+    private static final long RESTART_AFTER_CLOSE_MS = 5_000L;
     private static final long CONFIG_TTL_MS = 300_000L;
     private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
 
@@ -76,20 +93,45 @@ public final class NiceGalleryHook {
     private static final AtomicBoolean LOGGED_PROP_COUNTRY_ISO = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_WATERMARK_SKIPPED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_SKETCH_UNLOCKED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_REGENERATE_UNLOCKED = new AtomicBoolean(false);
     private static volatile String sLoggedMccCountry = null;
     private static volatile String sLoggedNetCountry = null;
 
     private static volatile ClassLoader sTargetClassLoader;
     private static volatile Context sAppContext;
+    /** Whether the editing tools go abroad. The styles and the watermark have their own switch. */
     private static volatile boolean sEnabled = false;
     private static volatile String sTargetCountryIso = DEFAULT_COUNTRY_ISO;
     private static volatile boolean sRemoveVisibleWatermark = false;
+    private static volatile boolean sGlobalStyles = false;
+    private static volatile GateSwitches sGateSwitches = null;
+    private static volatile boolean sStylesHooked = false;
+    /** The answer of Visual Cloud Core, asked once per process. */
+    private static FutureTask<Boolean> sStyleAnswer = null;
+    private static volatile Boolean sStylesOpen = null;
+    /** Used on the main thread only. */
+    private static int sOpenActivities = 0;
+    /** The server of the latest request. */
+    private static volatile String sLastTarget = null;
     private static volatile Boolean sLastAppliedEnabled = null;
     private static volatile String sLastAppliedCountryIso = null;
     private static volatile boolean sConfigLoaded = false;
     private static volatile boolean sObserverRegistered = false;
     private static volatile long sLastRefreshElapsedMs = 0L;
     private static volatile long sLastAttemptElapsedMs = 0L;
+
+    /** The switch positions that hold for the life of this process. */
+    private static final class GateSwitches {
+        static final GateSwitches OFF = new GateSwitches(false, false);
+        final boolean creative;
+        final boolean styles;
+
+        GateSwitches(boolean creative, boolean styles) {
+            this.creative = creative;
+            this.styles = styles;
+        }
+    }
 
     private NiceGalleryHook() {
     }
@@ -108,6 +150,8 @@ public final class NiceGalleryHook {
         hookDeviceUtils(cl);
         hookScsConfigClass(cl, CLASS_SCS_CONFIG, "SCSConfiguration");
         hookScsConfigClass(cl, CLASS_SCS_LLM_CONFIG, "SCSLLMConfiguration");
+        hookScopeCheck(cl);
+        NiceGalleryConnection.watch(() -> sAppContext, () -> sLastTarget, CONFIG_EXECUTOR);
 
         NiceGalleryDexResolver.Anchors anchors = NiceGalleryDexResolver.resolve(lpparam);
         HookEntry.logI("NiceGalleryHook: DEX anchors " + anchors.summary());
@@ -118,6 +162,383 @@ public final class NiceGalleryHook {
             HookEntry.logI(
                     "NiceGalleryHook: visible AI watermark anchor missing, skipping");
         }
+        hookFeatureGates(cl, anchors);
+    }
+
+    /** Answers the settings page, see {@link NiceGalleryLink}. */
+    private static void hookScopeCheck(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    NiceGalleryLink.EDITOR_PROVIDER,
+                    cl,
+                    "getType",
+                    Uri.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (NiceGalleryLink.messageOf(param.args[0]) == null) {
+                                return;
+                            }
+                            param.setResult(NiceGalleryLink.ANSWER);
+                            Context ctx = sAppContext;
+                            if (ctx != null && sGateSwitches != null) {
+                                refreshConfigWithTimeout(ctx, LATCH_MAX_AGE_MS);
+                                restartIfOutdated(RESTART_DELAY_MS);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("NiceGalleryHook: hook scope check failed", t);
+        }
+    }
+
+    /**
+     * Ends this process when it still holds earlier switches, see {@link #gateSwitches}. An open
+     * editor is left alone, because it may hold unsaved edits.
+     */
+    private static void restartIfOutdated(long delayMs) {
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (sOpenActivities == 0 && isOutdated()) {
+                HookEntry.logI("NiceGalleryHook: switches changed, ending the idle editor");
+                Process.killProcess(Process.myPid());
+            }
+        }, delayMs);
+    }
+
+    private static boolean isOutdated() {
+        GateSwitches switches = sGateSwitches;
+        if (switches == null) {
+            return false;
+        }
+        // Visual Cloud Core may confirm now what it did not confirm at first.
+        boolean unconfirmed = sGlobalStyles && Boolean.FALSE.equals(sStylesOpen);
+        return switches.creative != sEnabled || switches.styles != sGlobalStyles || unconfirmed;
+    }
+
+    private static void watchActivities(Application app) {
+        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivityCreated(Activity activity, Bundle state) {
+                sOpenActivities++;
+            }
+
+            @Override
+            public void onActivityDestroyed(Activity activity) {
+                sOpenActivities--;
+                if (sOpenActivities == 0 && isOutdated()) {
+                    restartIfOutdated(RESTART_AFTER_CLOSE_MS);
+                }
+            }
+
+            @Override
+            public void onActivityStarted(Activity activity) {
+            }
+
+            @Override
+            public void onActivityResumed(Activity activity) {
+            }
+
+            @Override
+            public void onActivityPaused(Activity activity) {
+            }
+
+            @Override
+            public void onActivityStopped(Activity activity) {
+            }
+
+            @Override
+            public void onActivitySaveInstanceState(Activity activity, Bundle state) {
+            }
+        });
+    }
+
+    /** Installs sketch and regeneration, and the global styles. Either can fail on its own. */
+    private static void hookFeatureGates(
+            ClassLoader cl, NiceGalleryDexResolver.Anchors anchors) {
+        boolean creative = false;
+        if (anchors.hasCreativeGates()) {
+            try {
+                hookSketch(cl, anchors);
+                creative = true;
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryHook: hook sketch gate failed", t);
+            }
+        }
+        boolean styles = false;
+        if (anchors.hasStyleGates()) {
+            try {
+                NiceGalleryStyleHook.install(cl, anchors, NiceGalleryHook::stylesOpen);
+                styles = true;
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryHook: hook global styles failed", t);
+            }
+        }
+        if (creative || styles) {
+            try {
+                hookIsNotChina(cl, anchors, creative, styles);
+                sStylesHooked = styles;
+                HookEntry.logI(
+                        "NiceGalleryHook: feature gates hooked, deoptimized callers "
+                                + deoptimizeAll(cl, anchors.deoptimizeTargets)
+                                + "/"
+                                + anchors.deoptimizeTargets.size());
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryHook: hook isNotChina gate failed", t);
+            }
+        }
+        if (!creative || !styles) {
+            HookEntry.logI(
+                    "NiceGalleryHook: unavailable features: "
+                            + (creative ? "" : "sketch and regeneration <"
+                                    + anchors.creativeProblem + "> ")
+                            + (styles ? "" : "global styles <" + anchors.styleProblem + ">"));
+        }
+    }
+
+    private static void hookSketch(ClassLoader cl, NiceGalleryDexResolver.Anchors anchors)
+            throws ReflectiveOperationException {
+        Class<?> gate = Class.forName(anchors.gateClass, false, cl);
+        XposedBridge.hookMethod(
+                findBooleanGetter(gate, anchors.sketchMethod),
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        maybeScheduleRefresh();
+                        if (!gateSwitches().creative) {
+                            return;
+                        }
+                        param.setResult(true);
+                        if (LOGGED_SKETCH_UNLOCKED.compareAndSet(false, true)) {
+                            HookEntry.logI("NiceGalleryHook: sketch entry unlocked");
+                        }
+                    }
+                });
+    }
+
+    /**
+     * Portrait generation asks the same gate which model version to request, and follows the
+     * global styles. Every other caller belongs to the creation tools.
+     */
+    private static void hookIsNotChina(
+            ClassLoader cl,
+            NiceGalleryDexResolver.Anchors anchors,
+            boolean creativeReady,
+            boolean stylesReady
+    ) throws ReflectiveOperationException {
+        Class<?> gate = Class.forName(anchors.gateClass, false, cl);
+        Set<String> callers = callerKeys(anchors.isNotChinaCallers);
+        String portraitGenerator =
+                NiceGalleryDexResolver.callerKey(anchors.portraitGenerator);
+        XposedBridge.hookMethod(
+                findBooleanGetter(gate, anchors.isNotChinaMethod),
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        maybeScheduleRefresh();
+                        GateSwitches switches = gateSwitches();
+                        boolean creative = creativeReady && switches.creative;
+                        if (!creative && !(stylesReady && switches.styles)) {
+                            return;
+                        }
+                        String caller = nearestCaller(callers);
+                        if (caller == null) {
+                            return;
+                        }
+                        if (caller.equals(portraitGenerator)) {
+                            if (stylesReady && stylesOpen()) {
+                                param.setResult(true);
+                            }
+                            return;
+                        }
+                        if (!creative) {
+                            return;
+                        }
+                        param.setResult(true);
+                        if (LOGGED_REGENERATE_UNLOCKED.compareAndSet(false, true)) {
+                            HookEntry.logI(
+                                    "NiceGalleryHook: regeneration unlocked, first caller "
+                                            + caller);
+                        }
+                    }
+                });
+    }
+
+    /**
+     * The editor copies the gates into static values, such as how many images one request
+     * returns and which style IDs exist. Following the switches live would mix both flows and
+     * overrun its result list, so the first answer after the config loads holds until the
+     * process restarts.
+     */
+    private static GateSwitches gateSwitches() {
+        GateSwitches switches = sGateSwitches;
+        if (switches != null) {
+            return switches;
+        }
+        if (!sConfigLoaded) {
+            return GateSwitches.OFF;
+        }
+        // The scope check can start this process in the background long before the editor opens.
+        Context ctx = sAppContext;
+        if (ctx != null
+                && SystemClock.elapsedRealtime() - sLastRefreshElapsedMs > LATCH_MAX_AGE_MS) {
+            refreshConfigWithTimeout(ctx, INIT_SYNC_TIMEOUT_MS);
+        }
+        synchronized (REFRESH_LOCK) {
+            if (sGateSwitches == null) {
+                sGateSwitches = new GateSwitches(sEnabled, sGlobalStyles);
+                HookEntry.logI(
+                        "NiceGalleryHook: this process runs with creative="
+                                + sEnabled
+                                + ", globalStyles="
+                                + sGlobalStyles);
+                announceStyles(sGlobalStyles);
+            }
+            return sGateSwitches;
+        }
+    }
+
+    /** Asks early and in the background, because Visual Cloud Core may have to start first. */
+    private static FutureTask<Boolean> announceStyles(boolean globalStyles) {
+        synchronized (REFRESH_LOCK) {
+            if (sStyleAnswer == null) {
+                Context ctx = sAppContext;
+                boolean global = globalStyles && sStylesHooked;
+                sStyleAnswer = new FutureTask<>(() -> NiceGalleryLink.announce(ctx, global));
+                new Thread(sStyleAnswer, "UnlockAI-styles").start();
+            }
+            return sStyleAnswer;
+        }
+    }
+
+    /**
+     * Global styles need Visual Cloud Core to use the chosen region as well. Without its answer
+     * this process keeps the stock styles.
+     */
+    private static boolean stylesOpen() {
+        if (!sStylesHooked || !gateSwitches().styles) {
+            return false;
+        }
+        Boolean open = sStylesOpen;
+        if (open != null) {
+            return open;
+        }
+        FutureTask<Boolean> answer = announceStyles(true);
+        boolean confirmed = false;
+        try {
+            confirmed = answer.get(STYLE_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // Too late counts as no.
+        }
+        synchronized (REFRESH_LOCK) {
+            if (sStylesOpen == null) {
+                sStylesOpen = confirmed;
+                if (confirmed) {
+                    HookEntry.logI("NiceGalleryHook: Visual Cloud Core confirmed global styles");
+                } else {
+                    HookEntry.logI(
+                            "NiceGalleryHook: Visual Cloud Core did not confirm, global styles"
+                                    + " stay off. Check its LSPosed scope");
+                    withdrawStyles(answer);
+                }
+            }
+            return sStylesOpen;
+        }
+    }
+
+    /** A late confirmation would leave Visual Cloud Core abroad with stock IDs, so take it back. */
+    private static void withdrawStyles(FutureTask<Boolean> answer) {
+        Context ctx = sAppContext;
+        new Thread(() -> {
+            try {
+                answer.get();
+            } catch (Exception ignored) {
+                // Only the order matters.
+            }
+            NiceGalleryLink.announce(ctx, false);
+        }, "UnlockAI-styles").start();
+    }
+
+    /** R8 can overload by return type alone, so a lookup by name is not enough. */
+    static Method findBooleanGetter(Class<?> cls, String name)
+            throws NoSuchMethodException {
+        for (Method m : cls.getDeclaredMethods()) {
+            if (m.getName().equals(name)
+                    && m.getParameterCount() == 0
+                    && m.getReturnType() == boolean.class
+                    && Modifier.isStatic(m.getModifiers())) {
+                return m;
+            }
+        }
+        throw new NoSuchMethodException(cls.getName() + "#" + name + "()Z");
+    }
+
+    /** Finds a method from class#name(params)return without initializing its class. */
+    static Executable findExecutable(ClassLoader cl, String spec)
+            throws ReflectiveOperationException {
+        int hash = spec.indexOf('#');
+        int open = spec.indexOf('(');
+        Class<?> cls = Class.forName(spec.substring(0, hash), false, cl);
+        String name = spec.substring(hash + 1, open);
+        String signature = spec.substring(open);
+        Executable[] candidates =
+                "<init>".equals(name) ? cls.getDeclaredConstructors() : cls.getDeclaredMethods();
+        for (Executable e : candidates) {
+            if (("<init>".equals(name) || e.getName().equals(name))
+                    && signatureOf(e).equals(signature)) {
+                return e;
+            }
+        }
+        throw new NoSuchMethodException(spec);
+    }
+
+    private static String signatureOf(Executable e) {
+        StringBuilder sb = new StringBuilder("(");
+        for (Class<?> p : e.getParameterTypes()) {
+            sb.append(p.descriptorString());
+        }
+        Class<?> ret = e instanceof Method ? ((Method) e).getReturnType() : void.class;
+        return sb.append(')').append(ret.descriptorString()).toString();
+    }
+
+    static Set<String> callerKeys(List<String> specs) {
+        Set<String> keys = new HashSet<>();
+        for (String spec : specs) {
+            keys.add(NiceGalleryDexResolver.callerKey(spec));
+        }
+        return keys;
+    }
+
+    /** Hook frames sit between the gate and its caller, so match against the known callers. */
+    static String nearestCaller(Set<String> knownCallers) {
+        return StackWalker.getInstance()
+                .walk(
+                        frames ->
+                                frames.map(f -> f.getClassName() + "#" + f.getMethodName())
+                                        .filter(knownCallers::contains)
+                                        .findFirst()
+                                        .orElse(null));
+    }
+
+    /** A caller that fails here only risks an inlined gate, so the others still proceed. */
+    private static int deoptimizeAll(ClassLoader cl, List<String> callerSpecs) {
+        int done = 0;
+        for (String spec : callerSpecs) {
+            if (spec.contains("#<clinit>")) {
+                continue; // Reflection cannot reach static initializers.
+            }
+            try {
+                XposedBridge.deoptimizeMethod(findExecutable(cl, spec));
+                done++;
+            } catch (NoSuchMethodError e) {
+                HookEntry.logE("NiceGalleryHook: this Xposed framework cannot deoptimize", e);
+                return done;
+            } catch (Throwable t) {
+                HookEntry.logE("NiceGalleryHook: deoptimize failed for " + spec, t);
+            }
+        }
+        return done;
     }
 
     private static void hookVisibleWatermark(
@@ -133,7 +554,7 @@ public final class NiceGalleryHook {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             maybeScheduleRefresh();
-                            if (sEnabled && sRemoveVisibleWatermark) {
+                            if (sRemoveVisibleWatermark) {
                                 param.setResult(null);
                                 if (LOGGED_WATERMARK_SKIPPED.compareAndSet(false, true)) {
                                     HookEntry.logI(
@@ -435,14 +856,15 @@ public final class NiceGalleryHook {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!sEnabled) {
-                                return;
-                            }
                             Object res = param.getResult();
                             if (!(res instanceof String)) {
                                 return;
                             }
                             String orig = ((String) res).trim();
+                            sLastTarget = orig;
+                            if (!sEnabled) {
+                                return;
+                            }
                             if (orig.isEmpty()) {
                                 return;
                             }
@@ -451,6 +873,7 @@ public final class NiceGalleryHook {
                             if (!rewritten.equals(orig)) {
                                 param.setResult(rewritten);
                             }
+                            sLastTarget = rewritten;
                             String prev = LAST_LOGGED_TARGET.put(simpleName, rewritten);
                             if (!rewritten.equals(prev)) {
                                 HookEntry.logI(
@@ -532,13 +955,17 @@ public final class NiceGalleryHook {
             ctx = app;
         }
         sAppContext = ctx;
+        watchActivities(app);
 
-        boolean hasCache = loadLocalCache(ctx);
-        if (!sConfigLoaded && !hasCache) {
-            refreshConfigWithTimeout(ctx, INIT_SYNC_TIMEOUT_MS);
-        }
+        loadLocalCache(ctx);
+        // The gates keep their first answer, so prefer the current switches over the cached ones.
+        refreshConfigWithTimeout(ctx, INIT_SYNC_TIMEOUT_MS);
         registerConfigObserverIfNeeded(ctx);
         refreshConfigAsync(ctx, "init");
+        if (!sStylesHooked) {
+            // Without the gates nobody else would tell Visual Cloud Core to go back to stock.
+            announceStyles(false);
+        }
     }
 
     private static void registerConfigObserverIfNeeded(Context ctx) {
@@ -616,6 +1043,7 @@ public final class NiceGalleryHook {
             boolean enabled = bundle.getBoolean(KEY_ENABLED, false);
             String country = normalizeCountryIso(bundle.getString(KEY_COUNTRY_ISO));
             boolean removeWatermark = bundle.getBoolean(KEY_REMOVE_VISIBLE_WATERMARK, false);
+            boolean globalStyles = bundle.getBoolean(KEY_GLOBAL_STYLES, false);
 
             boolean prevEnabled = sEnabled;
             String prevCountry = sTargetCountryIso;
@@ -624,11 +1052,13 @@ public final class NiceGalleryHook {
                     !sConfigLoaded
                             || prevEnabled != enabled
                             || !prevCountry.equalsIgnoreCase(country)
-                            || prevRemoveWatermark != removeWatermark;
+                            || prevRemoveWatermark != removeWatermark
+                            || sGlobalStyles != globalStyles;
 
             sEnabled = enabled;
             sTargetCountryIso = country;
             sRemoveVisibleWatermark = removeWatermark;
+            sGlobalStyles = globalStyles;
             sConfigLoaded = true;
             sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
             LOGGED_CONFIG_ERROR.set(false);
@@ -649,7 +1079,9 @@ public final class NiceGalleryHook {
                                 + ", country="
                                 + country
                                 + ", removeVisibleWm="
-                                + removeWatermark);
+                                + removeWatermark
+                                + ", globalStyles="
+                                + globalStyles);
                 ClassLoader cl = sTargetClassLoader;
                 if (cl != null && !"init_sync".equals(reason)) {
                     reconcileAllEndpointCaches(ctx, cl, "config_change:" + reason);
@@ -679,6 +1111,7 @@ public final class NiceGalleryHook {
             sTargetCountryIso = normalizeCountryIso(countryVal);
             String removeWmVal = props.getProperty(CACHE_KEY_REMOVE_VISIBLE_WATERMARK);
             sRemoveVisibleWatermark = Boolean.parseBoolean(removeWmVal);
+            sGlobalStyles = Boolean.parseBoolean(props.getProperty(CACHE_KEY_GLOBAL_STYLES));
 
             String lastAppliedEnabledVal = props.getProperty(CACHE_KEY_LAST_APPLIED_ENABLED);
             if (lastAppliedEnabledVal != null) {
@@ -703,6 +1136,7 @@ public final class NiceGalleryHook {
         props.setProperty(CACHE_KEY_COUNTRY_ISO, sTargetCountryIso);
         props.setProperty(
                 CACHE_KEY_REMOVE_VISIBLE_WATERMARK, String.valueOf(sRemoveVisibleWatermark));
+        props.setProperty(CACHE_KEY_GLOBAL_STYLES, String.valueOf(sGlobalStyles));
         if (sLastAppliedEnabled != null) {
             props.setProperty(CACHE_KEY_LAST_APPLIED_ENABLED, String.valueOf(sLastAppliedEnabled));
         }
@@ -885,7 +1319,7 @@ public final class NiceGalleryHook {
         }
     }
 
-    private static String rewriteEndpointCluster(String endpoint, String targetCountry) {
+    static String rewriteEndpointCluster(String endpoint, String targetCountry) {
         if (endpoint == null || endpoint.trim().isEmpty()) {
             return endpoint;
         }
