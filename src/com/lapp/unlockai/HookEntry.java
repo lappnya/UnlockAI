@@ -76,10 +76,18 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     SBrowserHook.init(lpparam);
                 }
             } else if ("com.sec.android.daemonapp".equals(pkg)) {
-                logI("handleLoadPackage: weather (process=" + lpparam.processName + ")");
-                WeatherHook.init(lpparam);
-            } else if ("com.samsung.android.app.dressroom".equals(pkg)
-                    || "com.samsung.android.wallpaper.live".equals(pkg)) {
+                if (pkg.equals(lpparam.processName)) {
+                    logI("handleLoadPackage: weather (process=" + lpparam.processName + ")");
+                    WeatherHook.init(lpparam);
+                }
+            } else if ("com.samsung.android.app.dressroom".equals(pkg)) {
+                if (pkg.equals(lpparam.processName)) {
+                    logI("handleLoadPackage: " + pkg + " (process=" + lpparam.processName + ")");
+                    WeatherWallpaperHook.init(lpparam);
+                }
+            } else if ("com.samsung.android.wallpaper.live".equals(pkg)) {
+                // Live wallpaper engines may run in a dedicated subprocess on some One UI builds;
+                // WeatherWallpaperHook here only installs lightweight SemFloatingFeature + atomic config.
                 logI("handleLoadPackage: " + pkg + " (process=" + lpparam.processName + ")");
                 WeatherWallpaperHook.init(lpparam);
             } else if ("com.sec.android.mimage.photoretouching".equals(pkg)) {

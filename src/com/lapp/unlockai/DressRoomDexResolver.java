@@ -1,11 +1,13 @@
 package com.lapp.unlockai;
 
 import android.content.pm.ApplicationInfo;
+import android.os.Process;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -22,9 +24,13 @@ import java.util.zip.ZipFile;
 /**
  * Resolves R8-obfuscated DressRoom (com.samsung.android.app.dressroom) classes and methods
  * dynamically via stable DEX string anchors and exact static method signatures, with
- * per-APK-build disk caching. Deliberately uses NO blind hardcoded fallback so an updated
- * DressRoom version either adapts automatically or skips safely without hijacking unrelated
- * methods.
+ * per-APK-build atomic disk caching.
+ *
+ * Improvements over v1:
+ * - Early-stops across methods, classes, DEX entries, and split APKs once both anchors match.
+ * - Propagates read/parse errors and refuses to persist cache on scan failure so next launch
+ *   can retry cleanly.
+ * - Deliberately uses NO blind hardcoded fallback.
  */
 final class DressRoomDexResolver {
 
@@ -58,6 +64,7 @@ final class DressRoomDexResolver {
         String modelCheckMethod = "";
 
         boolean cacheHit = false;
+        boolean scanFailed = false;
         long resolveElapsedMs = 0L;
 
         boolean hasFeatureCheck() {
@@ -110,6 +117,18 @@ final class DressRoomDexResolver {
         String featureCheckMethod;
         String modelCheckClass;
         String modelCheckMethod;
+
+        boolean hasFeatureCheck() {
+            return featureCheckClass != null && featureCheckMethod != null;
+        }
+
+        boolean hasModelCheck() {
+            return modelCheckClass != null && modelCheckMethod != null;
+        }
+
+        boolean isComplete() {
+            return hasFeatureCheck() && hasModelCheck();
+        }
     }
 
     private DressRoomDexResolver() {
@@ -130,29 +149,36 @@ final class DressRoomDexResolver {
             return anchors;
         }
 
+        boolean scanFailed = false;
+        ScanAccumulator acc = new ScanAccumulator();
         try {
             List<String> apkPaths = collectApkPaths(appInfo);
-            ScanAccumulator acc = new ScanAccumulator();
             for (String path : apkPaths) {
+                if (acc.isComplete()) {
+                    break;
+                }
                 scanApk(path, acc);
             }
-            applyScanResults(acc, anchors);
-            if (cacheFile != null && !apkStamp.isEmpty()) {
-                writeCacheQuietly(cacheFile, apkStamp, anchors);
-            }
         } catch (Throwable t) {
-            HookEntry.logE("DressRoomDexResolver: DEX scan failed, skipping obfuscated hooks", t);
+            scanFailed = true;
+            HookEntry.logE("DressRoomDexResolver: DEX scan failed, skipping cache write", t);
+        }
+
+        applyScanResults(acc, anchors);
+        anchors.scanFailed = scanFailed;
+        if (!scanFailed && cacheFile != null && !apkStamp.isEmpty()) {
+            writeCacheAtomic(cacheFile, apkStamp, anchors);
         }
         anchors.resolveElapsedMs = Math.max(0L, System.currentTimeMillis() - startMs);
         return anchors;
     }
 
     private static void applyScanResults(ScanAccumulator acc, Anchors anchors) {
-        if (acc.featureCheckClass != null && acc.featureCheckMethod != null) {
+        if (acc.hasFeatureCheck()) {
             anchors.featureCheckClass = acc.featureCheckClass;
             anchors.featureCheckMethod = acc.featureCheckMethod;
         }
-        if (acc.modelCheckClass != null && acc.modelCheckMethod != null) {
+        if (acc.hasModelCheck()) {
             anchors.modelCheckClass = acc.modelCheckClass;
             anchors.modelCheckMethod = acc.modelCheckMethod;
         }
@@ -191,16 +217,29 @@ final class DressRoomDexResolver {
         }
     }
 
-    private static void writeCacheQuietly(File cacheFile, String apkStamp, Anchors anchors) {
+    private static void writeCacheAtomic(File cacheFile, String apkStamp, Anchors anchors) {
+        File parent = cacheFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+        File tmp = new File(parent, cacheFile.getName() + ".tmp." + Process.myPid());
         try {
-            File parent = cacheFile.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
+            Properties props = anchors.toProperties(apkStamp);
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                props.store(fos, "UnlockAI DressRoom DEX anchor cache");
+                fos.getFD().sync();
             }
-            try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
-                anchors.toProperties(apkStamp).store(fos, "UnlockAI DressRoom DEX anchor cache");
+            if (!tmp.renameTo(cacheFile)) {
+                try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
+                    props.store(fos, "UnlockAI DressRoom DEX anchor cache");
+                }
+                tmp.delete();
             }
         } catch (Throwable ignored) {
+            try {
+                tmp.delete();
+            } catch (Throwable ignored2) {
+            }
         }
     }
 
@@ -219,26 +258,25 @@ final class DressRoomDexResolver {
         return paths;
     }
 
-    private static void scanApk(String apkPath, ScanAccumulator acc) {
+    private static void scanApk(String apkPath, ScanAccumulator acc) throws IOException {
         try (ZipFile zip = new ZipFile(apkPath)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
+                if (acc.isComplete()) {
+                    return;
+                }
                 ZipEntry entry = entries.nextElement();
                 String name = entry.getName();
                 if (name == null || !name.startsWith("classes") || !name.endsWith(".dex")) {
                     continue;
                 }
                 byte[] dex = readEntryBytes(zip, entry);
-                if (dex != null) {
-                    scanDexBytes(dex, acc);
-                }
+                scanDexBytes(dex, acc);
             }
-        } catch (Throwable t) {
-            HookEntry.logE("DressRoomDexResolver: scanApk failed for " + apkPath, t);
         }
     }
 
-    private static byte[] readEntryBytes(ZipFile zip, ZipEntry entry) {
+    private static byte[] readEntryBytes(ZipFile zip, ZipEntry entry) throws IOException {
         long size = entry.getSize();
         int initialCap = (size > 0 && size <= 32_000_000L) ? (int) size : 65_536;
         try (InputStream is = zip.getInputStream(entry);
@@ -249,8 +287,6 @@ final class DressRoomDexResolver {
                 out.write(buf, 0, n);
             }
             return out.toByteArray();
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
@@ -283,10 +319,25 @@ final class DressRoomDexResolver {
             return;
         }
 
+        // Skip scanning bytecode in this DEX if none of the remaining needed anchors exist here.
+        boolean canMatchFeature = !acc.hasFeatureCheck()
+                && watchedIdxToStr.containsValue(ANCHOR_FEATURE_NULL_INPUT)
+                && watchedIdxToStr.containsValue(ANCHOR_FEATURE_SCS_UNKNOWN);
+        boolean canMatchModel = !acc.hasModelCheck()
+                && watchedIdxToStr.containsValue(ANCHOR_MODEL_CHECK_VISIONLVM)
+                && watchedIdxToStr.containsValue(ANCHOR_MODEL_DOWNLOADER_TAG)
+                && watchedIdxToStr.containsValue(ANCHOR_VISIONLVM);
+        if (!canMatchFeature && !canMatchModel) {
+            return;
+        }
+
         Map<Integer, String> typeCache = new HashMap<>();
         int[] ulebOut = new int[2];
 
         for (int i = 0; i < classDefsSize; i++) {
+            if (acc.isComplete()) {
+                return;
+            }
             int defOff = classDefsOff + i * 32;
             if (defOff + 32 > dex.length) {
                 break;
@@ -321,6 +372,9 @@ final class DressRoomDexResolver {
             int methodIdx = 0;
             int totalMethods = directMethodCount + virtualMethodCount;
             for (int m = 0; m < totalMethods; m++) {
+                if (acc.isComplete()) {
+                    return;
+                }
                 if (m == directMethodCount) {
                     methodIdx = 0;
                 }
@@ -355,8 +409,7 @@ final class DressRoomDexResolver {
                         stringIdsSize,
                         stringIdsOff,
                         methodIdx,
-                        typeCache
-                );
+                        typeCache);
                 if (methodSig == null) {
                     continue;
                 }
@@ -365,21 +418,31 @@ final class DressRoomDexResolver {
                 String paramsJoined = methodSig[2];
                 String className = descriptorToJavaName(classDesc);
 
-                if ("(Landroid/content/Context;Ljava/lang/String;)".equals(paramsJoined)
+                if (canMatchFeature
+                        && !acc.hasFeatureCheck()
+                        && "(Landroid/content/Context;Ljava/lang/String;)".equals(paramsJoined)
                         && "I".equals(returnType)
                         && foundStrings.contains(ANCHOR_FEATURE_NULL_INPUT)
                         && foundStrings.contains(ANCHOR_FEATURE_SCS_UNKNOWN)) {
                     acc.featureCheckClass = className;
                     acc.featureCheckMethod = methodName;
+                    if (!canMatchModel) {
+                        return;
+                    }
                 }
 
-                if ("(Landroid/content/Context;Ljava/util/function/Consumer;)".equals(paramsJoined)
+                if (canMatchModel
+                        && !acc.hasModelCheck()
+                        && "(Landroid/content/Context;Ljava/util/function/Consumer;)".equals(paramsJoined)
                         && "V".equals(returnType)
                         && foundStrings.contains(ANCHOR_MODEL_CHECK_VISIONLVM)
                         && foundStrings.contains(ANCHOR_MODEL_DOWNLOADER_TAG)
                         && foundStrings.contains(ANCHOR_VISIONLVM)) {
                     acc.modelCheckClass = className;
                     acc.modelCheckMethod = methodName;
+                    if (!canMatchFeature) {
+                        return;
+                    }
                 }
             }
         }
@@ -389,8 +452,7 @@ final class DressRoomDexResolver {
             byte[] dex,
             int codeOff,
             Map<Integer, String> watchedIdxToStr,
-            Set<String> foundStringsOut
-    ) {
+            Set<String> foundStringsOut) {
         int insnsSize = readU32(dex, codeOff + 12);
         int insnsOff = codeOff + 16;
         if (insnsSize <= 0 || insnsOff + insnsSize * 2 > dex.length) {
@@ -469,8 +531,7 @@ final class DressRoomDexResolver {
             byte[] dex,
             int stringIdsSize,
             int stringIdsOff,
-            String target
-    ) {
+            String target) {
         int lo = 0;
         int hi = stringIdsSize - 1;
         while (lo <= hi) {
@@ -498,8 +559,7 @@ final class DressRoomDexResolver {
             int stringIdsSize,
             int stringIdsOff,
             int typeIdx,
-            Map<Integer, String> cache
-    ) {
+            Map<Integer, String> cache) {
         String cached = cache.get(typeIdx);
         if (cached != null) {
             return cached;
@@ -507,7 +567,11 @@ final class DressRoomDexResolver {
         if (typeIdx < 0 || typeIdx >= typeIdsSize) {
             return null;
         }
-        int strIdx = readU32(dex, typeIdsOff + typeIdx * 4);
+        int itemOff = typeIdsOff + typeIdx * 4;
+        if (itemOff < 0 || itemOff + 4 > dex.length) {
+            return null;
+        }
+        int strIdx = readU32(dex, itemOff);
         String desc = readStringById(dex, stringIdsSize, stringIdsOff, strIdx);
         if (desc != null) {
             cache.put(typeIdx, desc);
@@ -526,12 +590,14 @@ final class DressRoomDexResolver {
             int stringIdsSize,
             int stringIdsOff,
             int methodIdx,
-            Map<Integer, String> typeCache
-    ) {
+            Map<Integer, String> typeCache) {
         if (methodIdx < 0 || methodIdx >= methodIdsSize) {
             return null;
         }
         int mOff = methodIdsOff + methodIdx * 8;
+        if (mOff < 0 || mOff + 8 > dex.length) {
+            return null;
+        }
         int protoIdx = readU16(dex, mOff + 2);
         int nameIdx = readU32(dex, mOff + 4);
         if (protoIdx < 0 || protoIdx >= protoIdsSize) {
@@ -542,6 +608,9 @@ final class DressRoomDexResolver {
             return null;
         }
         int pOff = protoIdsOff + protoIdx * 12;
+        if (pOff < 0 || pOff + 12 > dex.length) {
+            return null;
+        }
         int retTypeIdx = readU32(dex, pOff + 4);
         int paramsOff = readU32(dex, pOff + 8);
         String retType = resolveTypeDescriptor(
@@ -569,13 +638,12 @@ final class DressRoomDexResolver {
             byte[] dex,
             int stringIdsSize,
             int stringIdsOff,
-            int idx
-    ) {
+            int idx) {
         if (idx < 0 || idx >= stringIdsSize) {
             return null;
         }
         int itemOff = stringIdsOff + idx * 4;
-        if (itemOff + 4 > dex.length) {
+        if (itemOff < 0 || itemOff + 4 > dex.length) {
             return null;
         }
         int dataOff = readU32(dex, itemOff);

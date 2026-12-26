@@ -4,8 +4,8 @@
         Name="UnlockAI"
         TargetApi="21"
         TargetPackageName="com.lapp.unlockai"
-        VersionCode="26"
-        VersionName="1.6.0-beta.1">
+        VersionCode="27"
+        VersionName="1.6.1-beta.1">
         <Include RefName="SESL" />
     </AppMetaData>
 </ThemeMetaData>
