@@ -413,6 +413,28 @@ public final class NiceGalleryHook {
         }
     }
 
+    private static FutureTask<Boolean> announceStylesAgain(FutureTask<Boolean> failed) {
+        synchronized (REFRESH_LOCK) {
+            if (sStyleAnswer == failed) {
+                sStyleAnswer = null;
+            }
+            return announceStyles(true);
+        }
+    }
+
+    /** Too late counts as no. */
+    private static boolean isYes(FutureTask<Boolean> answer, long deadline) {
+        try {
+            long left = Math.max(0L, deadline - SystemClock.elapsedRealtime());
+            return answer.get(left, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // No answer.
+        }
+        return false;
+    }
+
     /**
      * Global styles need Visual Cloud Core to use the chosen region as well. Without its answer
      * this process keeps the stock styles.
@@ -425,14 +447,13 @@ public final class NiceGalleryHook {
         if (open != null) {
             return open;
         }
+        long deadline = SystemClock.elapsedRealtime() + STYLE_ANSWER_TIMEOUT_MS;
         FutureTask<Boolean> answer = announceStyles(true);
-        boolean confirmed = false;
-        try {
-            confirmed = answer.get(STYLE_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
-            // Too late counts as no.
+        boolean confirmed = isYes(answer, deadline);
+        if (!confirmed && answer.isDone()) {
+            // The system can freeze an idle editor while it waits, which loses the answer.
+            answer = announceStylesAgain(answer);
+            confirmed = isYes(answer, deadline);
         }
         synchronized (REFRESH_LOCK) {
             if (sStylesOpen == null) {
