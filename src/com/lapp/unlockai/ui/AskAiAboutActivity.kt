@@ -30,7 +30,7 @@ class AskAiAboutActivity : AppCompatActivity() {
                 items = listOf(
                     "操作步骤" to
                         "1. 确保在模块管理器作用域中勾选「三星浏览器」（com.sec.android.app.sbrowser），并强行停止重启一次浏览器；\n" +
-                        "2. 在 UnlockAI 主页打开 AskAI 总开关，再点击本页中的「打开三星浏览器」；\n" +
+                        "2. 在 UnlockAI 主页打开 BrowseAhead 总开关，再点击本页中的「打开三星浏览器」；\n" +
                         "3. 在三星浏览器中登录三星账号，进入「设置 → 浏览助手」开启总开关与 Ask AI，即可在主页或网页中使用。"
                 )
             ),
@@ -38,7 +38,7 @@ class AskAiAboutActivity : AppCompatActivity() {
                 sectionTitle = "安全与原厂恢复说明",
                 items = listOf(
                     "不改系统分区与原厂恢复" to
-                        "AskAI 全部能力仅在三星浏览器主进程运行内存中生效，不会修改系统分区或浏览器安装包；关闭 UnlockAI 的 AskAI 总开关或取消勾选作用域后重启浏览器，即可完全恢复原厂状态。"
+                        "BrowseAhead 全部能力仅在三星浏览器主进程运行内存中生效，不会修改系统分区或浏览器安装包；关闭 UnlockAI 的 BrowseAhead 总开关或取消勾选作用域后重启浏览器，即可完全恢复原厂状态。"
                 )
             )
         )
@@ -46,7 +46,7 @@ class AskAiAboutActivity : AppCompatActivity() {
         renderOneUiAboutSections(
             container = container,
             sections = sections,
-            footerText = "UnlockAI · AskAI ($verName)"
+            footerText = "UnlockAI · BrowseAhead ($verName)"
         )
     }
 }

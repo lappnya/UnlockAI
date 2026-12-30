@@ -15,7 +15,7 @@
 |---|---|---|
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
-| **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
+| **BrowseAhead** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
 | **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，手动刷新超时若仍有 15 分钟内有效缓存则优先回退保留卡片；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
 | **NiceGallery** | 图片编辑器外版 AI 修图、外版 AI 风格与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
 
@@ -41,7 +41,7 @@
 | `com.samsung.android.intellivoiceservice` | SamsungIntelliVoiceServices | NotiSum（本地 1B 桥接） |
 | `com.samsung.android.offline.languagemodel.chn` | 国行端侧大模型调度（AICoreCHN） | NotiSum（本地 1B 桥接） |
 | `com.sec.android.app.shealth` | 三星健康（国际版） | HealthIn |
-| `com.sec.android.app.sbrowser` | 三星浏览器 | AskAI |
+| `com.sec.android.app.sbrowser` | 三星浏览器 | BrowseAhead |
 | `com.sec.android.daemonapp` | 三星天气 | WeatherGo |
 | `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（实验性天气壁纸） |
 | `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（实验性天气壁纸） |
@@ -128,11 +128,11 @@ flowchart LR
     H4 --> H4d["解析 title 与正文回传卡片 (日志仅记字数); 失败用 newLorj 双参构造回退原生规则"]
 ```
 
-### 3. AskAI（三星浏览器 Ask AI）
+### 3. BrowseAhead（三星浏览器 Ask AI）
 
 ```mermaid
 flowchart LR
-    AA["AskAI 浏览器模块 (仅主进程 com.sec.android.app.sbrowser)"]
+    AA["BrowseAhead 浏览器模块 (仅主进程 com.sec.android.app.sbrowser)"]
 
     AA --> A1["生命周期与配置同步"]
     A1 --> A1a["HookEntry 跳过 Chromium 渲染等子进程, 仅注入主进程"]

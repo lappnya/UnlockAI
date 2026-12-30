@@ -44,7 +44,7 @@ object ModuleRegistry {
         ),
         UnlockModule(
             id = ModuleId.ASKAI,
-            title = "AskAI",
+            title = "BrowseAhead",
             subtitle = "三星浏览器 Ask AI",
             shortSummary = "浏览器 Ask AI",
             badgeText = "已就绪",
