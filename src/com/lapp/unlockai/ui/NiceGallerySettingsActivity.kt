@@ -1,7 +1,5 @@
 package com.lapp.unlockai.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,25 +7,17 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
-import android.text.format.DateUtils
 import android.text.style.ForegroundColorSpan
-import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
-import androidx.preference.PreferenceViewHolder
 import androidx.preference.SwitchPreferenceCompat
 import com.lapp.unlockai.NiceGalleryLink
 import com.lapp.unlockai.R
 import dev.oneuiproject.oneui.preference.InsetPreferenceCategory
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import org.json.JSONException
-import org.json.JSONObject
 
 class NiceGallerySettingsActivity : AppCompatActivity() {
 
@@ -41,22 +31,6 @@ class NiceGallerySettingsActivity : AppCompatActivity() {
                 .beginTransaction()
                 .replace(R.id.nicegallery_fragment_container, NiceGalleryPreferenceFragment())
                 .commit()
-        }
-    }
-}
-
-/** Takes a long press even while the preference is disabled. */
-private class LongPressPreference(
-    context: Context,
-    private val onLongPress: () -> Unit
-) : Preference(context) {
-
-    override fun onBindViewHolder(holder: PreferenceViewHolder) {
-        super.onBindViewHolder(holder)
-        holder.itemView.isEnabled = true
-        holder.itemView.setOnLongClickListener {
-            onLongPress()
-            true
         }
     }
 }
@@ -79,17 +53,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val accentColor = ctx.resolveOneUiAccentColor()
         val screen = preferenceManager.createPreferenceScreen(ctx)
 
-        regionPref = LongPressPreference(ctx) { showConnectionLog(ctx) }.apply {
-            key = "nicegallery_region"
-            title = "AI 服务商地点"
-            isIconSpaceReserved = false
-            isPersistent = false
-            seslSetSummaryColor(accentColor)
-            setOnPreferenceClickListener {
-                showRegionPickerDialog(ctx)
-                true
-            }
-        }
+        regionPref = serverRow(ctx) { showConnectionLog(ctx) }
         screen.addPreference(regionPref)
 
         overseasEditPref = SwitchPreferenceCompat(ctx).apply {
@@ -256,39 +220,9 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             .show()
     }
 
-    private fun showRegionPickerDialog(ctx: Context) {
-        val options = NiceGalleryRegionOption.entries
-        val current = UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
-        val checkedIndex = options.indexOf(current).coerceAtLeast(0)
-        val labels = options.map { it.label }.toTypedArray()
-        val padding = (24 * ctx.resources.displayMetrics.density).toInt()
-        val note = TextView(ctx).apply {
-            text = "功能相同，建议选择较近的服务器"
-            setPadding(padding, padding / 2, padding, 0)
-        }
-
-        AlertDialog.Builder(ctx)
-            .setTitle("选择服务器")
-            .setSingleChoiceItems(labels, checkedIndex) { dialog, which ->
-                val selected = options[which]
-                if (selected != current) {
-                    UnlockAiPrefs.setNiceGalleryRegionOption(ctx, selected)
-                    syncFromPrefs(pendingRegion = selected)
-                    showReopenToast(ctx)
-                }
-                dialog.dismiss()
-            }
-            .setView(note)
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
-    private fun syncFromPrefs(
-        pendingRegion: NiceGalleryRegionOption? = null,
-        pendingRemoveWatermark: Boolean? = null
-    ) {
+    private fun syncFromPrefs(pendingRemoveWatermark: Boolean? = null) {
         val ctx = context ?: return
-        val region = pendingRegion ?: UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
+        val region = UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
         val overseasEdit = UnlockAiPrefs.isNiceGalleryOverseasEditEnabled(ctx)
         val globalStyles = UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)
         regionPref.isEnabled = overseasEdit || globalStyles
@@ -337,7 +271,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     private fun withLastConnection(ctx: Context, server: String): CharSequence {
         val connections = listOf("修图" to false, "风格" to true).mapNotNull { (name, styles) ->
             UnlockAiPrefs.getNiceGalleryConnection(ctx, styles)?.let {
-                "$name ${serverName(it.server)} ${formatTime(ctx, it.time)}"
+                "$name ${serverName(it.server)} ${formatConnectionTime(ctx, it.time)}"
             }
         }
         val line = if (connections.isEmpty()) {
@@ -352,80 +286,11 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
 
     private fun showConnectionLog(ctx: Context) {
         val log = listOf("修图" to false, "风格" to true).mapNotNull { (name, styles) ->
-            UnlockAiPrefs.getNiceGalleryConnection(ctx, styles)?.let { describe(name, it) }
+            UnlockAiPrefs.getNiceGalleryConnection(ctx, styles)?.let {
+                describeConnection(name, it.server, it.time, it.detail)
+            }
         }.joinToString("\n\n").ifEmpty { "还没有连接记录" }
-        AlertDialog.Builder(ctx)
-            .setTitle("上次使用记录")
-            .setMessage(log)
-            .setPositiveButton("复制") { _, _ ->
-                ctx.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("NiceGallery", log))
-            }
-            .setNegativeButton("关闭", null)
-            .show()
-    }
-
-    private fun describe(name: String, record: NiceGalleryConnectionRecord): String {
-        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(record.time))
-        val lines = mutableListOf(
-            "【$name】$time",
-            "服务器：${serverName(record.server)}",
-            "服务器地址：${record.server}"
-        )
-        val reply = try {
-            JSONObject(record.detail)
-        } catch (_: JSONException) {
-            return lines.joinToString("\n")
-        }
-        val steps = reply.optJSONArray("result")
-            ?.let { array -> (0 until array.length()).mapNotNull(array::optJSONObject) }
-            ?: listOf(reply)
-        steps.forEachIndexed { index, step ->
-            if (steps.size > 1) lines += "第 ${index + 1} 步，共 ${steps.size} 步"
-            lines.addText("任务类型", step, "task")
-            lines.addText("供应商代号", step, "provider")
-            lines.addText("模型代号", step, "model")
-            lines.addText("模型版本", step, "modelVersion")
-            lines.addText("提示词版本", step, "promptVersion")
-            lines.addSeconds("生成耗时", step, "modelLatency")
-        }
-        lines.addSeconds("上传耗时", reply, "dataReceivedElapsedTime")
-        lines.addSeconds("服务器总耗时", reply, "scsServerLatency")
-        return lines.joinToString("\n")
-    }
-
-    private fun MutableList<String>.addText(label: String, from: JSONObject, field: String) {
-        if (from.isNull(field)) return
-        val value = from.optString(field, "").trim()
-        if (value.isNotEmpty()) add("$label：$value")
-    }
-
-    private fun MutableList<String>.addSeconds(label: String, from: JSONObject, field: String) {
-        if (!from.isNull(field)) {
-            val ms = from.optLong(field, -1L)
-            if (ms >= 0L) {
-                add("$label：" + String.format(Locale.US, "%.2f 秒", ms / 1000.0))
-            }
-        }
-    }
-
-    private fun serverName(host: String): String {
-        return when {
-            host.contains(".com.cn") -> "国行"
-            host.contains("-apne2.") -> "亚洲"
-            host.contains("-use2.") -> "美洲"
-            host.contains("-euw1.") -> "欧洲"
-            else -> host.substringBefore('.')
-        }
-    }
-
-    private fun formatTime(ctx: Context, time: Long): String {
-        val date = if (DateUtils.isToday(time)) {
-            0
-        } else {
-            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE
-        }
-        return DateUtils.formatDateTime(ctx, time, DateUtils.FORMAT_SHOW_TIME or date)
+        showConnectionLogDialog(ctx, "NiceGallery", log)
     }
 
     private fun resolveVersion(ctx: Context, packageName: String): String? {

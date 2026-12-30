@@ -22,7 +22,7 @@ class NiceGalleryAboutActivity : AppCompatActivity() {
                     "切换到外版 AI 修图服务商" to
                         "在图片编辑器进程运行内存中改写上报的国家码，并防止国行配置插件覆盖为国内地址，使云端 AI 修图（如生成式编辑、AI 消除）改连海外全球节点。",
                     "选择服务器与自动清缓存" to
-                        "默认使用亚洲服务器，也可切换至美洲或欧洲。模块会自动清理过时的服务器缓存并重新拉取节点，无需手动删除配置文件。",
+                        "默认使用亚洲服务器，也可在 UnlockAI 的“设置 → AI 服务商地点”切换至美洲或欧洲。模块会自动清理过时的服务器缓存并重新拉取节点，无需手动删除配置文件。",
                     "为什么要锁定服务器" to
                         "三星会按手机当前所在的移动网络分配服务器，结果可能与所选的不同。例如在国内选择美洲，仍会被分到亚洲。所以模块除了改写国家码，还会强制连接所选服务器（亚洲 apne2，美洲 use2，欧洲 euw1）。",
                     "手绘创作与重新生成" to
@@ -38,7 +38,7 @@ class NiceGalleryAboutActivity : AppCompatActivity() {
                 items = listOf(
                     "操作步骤" to
                         "1. 在模块管理器作用域中勾选「图片编辑器」（com.sec.android.mimage.photoretouching），使用外版 AI 风格时再勾选「Samsung Visual Cloud Core」（com.samsung.android.visual.cloudcore）；\n" +
-                        "2. 在 UnlockAI 主页打开 NiceGallery 总开关，并在本模块设置中选择服务器。外版 AI 修图默认开启，外版 AI 风格按需开启；\n" +
+                        "2. 在 UnlockAI 主页打开 NiceGallery 总开关。需要换服务器时，到“设置 → AI 服务商地点”选择。外版 AI 修图默认开启，外版 AI 风格按需开启；\n" +
                         "3. 切换开关或服务器后，重新打开图片编辑器即可生效。如果没有生效，在设置页点击「管理应用信息」，强制停止图片编辑器和 Samsung Visual Cloud Core。"
                 )
             ),

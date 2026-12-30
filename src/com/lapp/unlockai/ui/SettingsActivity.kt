@@ -32,6 +32,8 @@ class SettingsActivity : AppCompatActivity() {
 
 class SettingsPreferenceFragment : PreferenceFragmentCompat() {
 
+    private lateinit var serverPref: Preference
+
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
         val screen = preferenceManager.createPreferenceScreen(ctx)
@@ -48,6 +50,19 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(modelPref)
+
+        serverPref = Preference(ctx).apply {
+            key = "settings_server"
+            title = SERVER_TITLE
+            icon = ContextCompat.getDrawable(ctx, R.drawable.ic_circle_server)
+            isPersistent = false
+            setOnPreferenceClickListener {
+                showServerPicker(ctx) { showServer() }
+                true
+            }
+        }
+        screen.addPreference(serverPref)
+        showServer()
 
         val appearancePref = Preference(ctx).apply {
             key = "settings_appearance"
@@ -76,5 +91,9 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
         screen.addPreference(iconPref)
 
         preferenceScreen = screen
+    }
+
+    private fun showServer() {
+        serverPref.summary = UnlockAiPrefs.getNiceGalleryRegionOption(requireContext()).label
     }
 }
