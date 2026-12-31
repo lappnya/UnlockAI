@@ -274,9 +274,12 @@ object UnlockAiPrefs {
     private const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
         "nicegallery_remove_visible_watermark"
     private const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+    private const val KEY_NICEGALLERY_GLOBAL_STUDIO = "nicegallery_global_studio"
+    private const val KEY_NICEGALLERY_STUDIO_HIDE_MARK = "nicegallery_studio_hide_mark"
     private const val KEY_NICEGALLERY_LAST_SERVER = "nicegallery_last_server_"
     private const val KEY_NICEGALLERY_LAST_TIME = "nicegallery_last_time_"
     private const val KEY_NICEGALLERY_LAST_DETAIL = "nicegallery_last_detail_"
+    private const val KEY_KEEP_CHINA_ONLY = "keep_china_only"
     private const val KEY_CLOUD_PRIVACY_ACCEPTED = "cloud_privacy_accepted"
     private const val KEY_NOTISUM_MODEL_MODE = "notisum_model_mode"
     private const val KEY_NOTISUM_HYBRID_TIMEOUT_SEC = "notisum_hybrid_timeout_sec"
@@ -570,6 +573,16 @@ object UnlockAiPrefs {
         notifyNiceGalleryConfigChanged(context)
     }
 
+    /** Whether options that only exist in China keep using the server there, in all modules. */
+    fun isChinaOnlyKept(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_KEEP_CHINA_ONLY, true)
+    }
+
+    fun setChinaOnlyKept(context: Context, kept: Boolean) {
+        prefs(context).edit().putBoolean(KEY_KEEP_CHINA_ONLY, kept).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
     /** On by default, because the master switch alone used to turn this on. */
     fun isNiceGalleryOverseasEditEnabled(context: Context): Boolean {
         return prefs(context).getBoolean(KEY_NICEGALLERY_OVERSEAS_EDIT, true)
@@ -621,6 +634,24 @@ object UnlockAiPrefs {
 
     fun setNiceGalleryGlobalStylesEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NICEGALLERY_GLOBAL_STYLES, enabled).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
+    fun isGlobalStudioEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_NICEGALLERY_GLOBAL_STUDIO, false)
+    }
+
+    fun setGlobalStudioEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NICEGALLERY_GLOBAL_STUDIO, enabled).apply()
+        notifyNiceGalleryConfigChanged(context)
+    }
+
+    fun isStudioMarkHidden(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_NICEGALLERY_STUDIO_HIDE_MARK, false)
+    }
+
+    fun setStudioMarkHidden(context: Context, hidden: Boolean) {
+        prefs(context).edit().putBoolean(KEY_NICEGALLERY_STUDIO_HIDE_MARK, hidden).apply()
         notifyNiceGalleryConfigChanged(context)
     }
 

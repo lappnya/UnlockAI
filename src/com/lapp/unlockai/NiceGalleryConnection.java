@@ -11,6 +11,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -68,6 +69,7 @@ final class NiceGalleryConnection {
             String spec,
             Supplier<Context> context,
             Supplier<String> server,
+            Predicate<Object> relevant,
             Executor executor) {
         try {
             if (spec == null || spec.isEmpty()) {
@@ -135,7 +137,8 @@ final class NiceGalleryConnection {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.getThrowable() != null) {
+                            if (param.getThrowable() != null
+                                    || !relevant.test(param.thisObject)) {
                                 return;
                             }
                             try {

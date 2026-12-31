@@ -84,6 +84,15 @@ class NotiSumConfigProvider : ContentProvider() {
                         KEY_NICEGALLERY_GLOBAL_STYLES,
                         module && UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)
                     )
+                    putBoolean(
+                        KEY_NICEGALLERY_GLOBAL_STUDIO,
+                        module && UnlockAiPrefs.isGlobalStudioEnabled(ctx)
+                    )
+                    putBoolean(
+                        KEY_NICEGALLERY_STUDIO_HIDE_MARK,
+                        module && UnlockAiPrefs.isStudioMarkHidden(ctx)
+                    )
+                    putBoolean(KEY_KEEP_CHINA_ONLY, UnlockAiPrefs.isChinaOnlyKept(ctx))
                 }
             }
 
@@ -325,6 +334,9 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
             "nicegallery_remove_visible_watermark"
         const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+        const val KEY_NICEGALLERY_GLOBAL_STUDIO = "nicegallery_global_studio"
+        const val KEY_NICEGALLERY_STUDIO_HIDE_MARK = "nicegallery_studio_hide_mark"
+        const val KEY_KEEP_CHINA_ONLY = "keep_china_only"
         const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
         const val KEY_NICEGALLERY_DETAIL = "nicegallery_detail"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"

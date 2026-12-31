@@ -7,6 +7,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.preference.Preference
 
 internal const val SERVER_TITLE = "AI 服务商地点"
+internal const val CHINA_ONLY_TITLE = "保留国行独有功能"
 
 /** The one place to choose the server, for all modules that can use one abroad. */
 internal fun showServerPicker(ctx: Context, onChanged: () -> Unit) {

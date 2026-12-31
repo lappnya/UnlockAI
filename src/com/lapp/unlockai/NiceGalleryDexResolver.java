@@ -36,7 +36,7 @@ final class NiceGalleryDexResolver {
     private static final String CACHE_REL_PATH = "cache/unlockai_nicegallery_anchors.properties";
     private static final String CLOUD_CORE_CACHE_REL_PATH =
             "cache/unlockai_cloudcore_anchors.properties";
-    private static final String CLOUD_CORE_SCHEMA_VER = "2";
+    private static final String CLOUD_CORE_SCHEMA_VER = "3";
     private static final String ANCHOR_VCC_SERVER_LOG = "Server log:\n";
     private static final String ANCHOR_VCC_SERVER_LATENCY = "scsServerLatency";
     private static final String ANCHOR_VCC_UPLOAD_LATENCY = "dataReceivedElapsedTime";
@@ -51,6 +51,8 @@ final class NiceGalleryDexResolver {
     private static final String ANCHOR_VCC_MCC_KEY = "mcc";
     private static final String ANCHOR_VCC_SET_COUNTRY = "@setCountryCode, network countryISO : ";
     private static final String ANCHOR_VCC_COUNTRY_KEY = "network-country-code";
+    private static final String ANCHOR_VCC_TASK_ID = "taskId";
+    private static final String ANCHOR_VCC_OUTPUT_FILES = "outputPfdList";
 
     static final class CloudCoreAnchors {
         String replyParser = "";
@@ -58,6 +60,8 @@ final class NiceGalleryDexResolver {
         String fetchEndpointMethod = "";
         String setMccMethod = "";
         String setCountryCodeMethod = "";
+        /** The class that every incoming request is wrapped in. */
+        String envelopeClass = "";
         boolean cacheHit = false;
 
         boolean hasEndpointHooks() {
@@ -72,7 +76,8 @@ final class NiceGalleryDexResolver {
             return hasReplyParser()
                     && hasEndpointHooks()
                     && !setMccMethod.isEmpty()
-                    && !setCountryCodeMethod.isEmpty();
+                    && !setCountryCodeMethod.isEmpty()
+                    && !envelopeClass.isEmpty();
         }
 
         Properties toProperties(String apkStamp) {
@@ -84,6 +89,7 @@ final class NiceGalleryDexResolver {
             p.setProperty("fetchEndpointMethod", fetchEndpointMethod);
             p.setProperty("setMccMethod", setMccMethod);
             p.setProperty("setCountryCodeMethod", setCountryCodeMethod);
+            p.setProperty("envelopeClass", envelopeClass);
             return p;
         }
 
@@ -93,6 +99,7 @@ final class NiceGalleryDexResolver {
             fetchEndpointMethod = Anchors.getOrEmpty(p, "fetchEndpointMethod");
             setMccMethod = Anchors.getOrEmpty(p, "setMccMethod");
             setCountryCodeMethod = Anchors.getOrEmpty(p, "setCountryCodeMethod");
+            envelopeClass = Anchors.getOrEmpty(p, "envelopeClass");
         }
 
         String summary() {
@@ -101,6 +108,7 @@ final class NiceGalleryDexResolver {
                     + ", fetchEndpoint=" + orMissing(fetchEndpointMethod)
                     + ", setMcc=" + orMissing(setMccMethod)
                     + ", setCountryCode=" + orMissing(setCountryCodeMethod)
+                    + ", envelope=" + orMissing(envelopeClass)
                     + ", replyParser=" + orMissing(replyParser);
         }
 
@@ -110,7 +118,7 @@ final class NiceGalleryDexResolver {
     }
     private static final String KEY_APK_STAMP = "apk_stamp";
     private static final String KEY_SCHEMA_VER = "schema_ver";
-    private static final String SCHEMA_VER = "3";
+    private static final String SCHEMA_VER = "4";
 
     private static final String ANCHOR_GET_WATERMARK_BITMAP =
             "getWatermarkBitmap : requiredSize = ";
@@ -122,6 +130,7 @@ final class NiceGalleryDexResolver {
     private static final String ANCHOR_PORTRAIT_GENERATOR = "runGenStyleStudio type : ";
     private static final String ANCHOR_CHINA_PORTRAIT_ID = "chn_mt_hsch";
     private static final String ANCHOR_GLOBAL_PORTRAIT_MENU = "k_pop_star";
+    private static final String ANCHOR_CHINA_PORTRAIT_MENU = "modern_cartoon";
     private static final String SPEC_SEPARATOR = "|";
     /** ART inlines up to 32 code units by default. The margin allows for vendor tuning. */
     private static final int MAX_INLINE_UNITS = 64;
@@ -139,6 +148,8 @@ final class NiceGalleryDexResolver {
         String portraitGenerator = "";
         String portraitMenu = "";
         String portraitIdAssigner = "";
+        /** Fills the menu of either edition, which depends on a value in its object. */
+        String portraitMenuFiller = "";
         List<String> isChinaCallers = Collections.emptyList();
         List<String> isNotChinaCallers = Collections.emptyList();
         /** Every method that may have a hooked gate inlined into its compiled code. */
@@ -146,6 +157,7 @@ final class NiceGalleryDexResolver {
         /** Why each feature was rejected. Empty when it resolved. */
         String creativeProblem = "";
         String styleProblem = "";
+        String chinaPortraitProblem = "";
 
         boolean cacheHit = false;
         long resolveElapsedMs = 0L;
@@ -173,6 +185,11 @@ final class NiceGalleryDexResolver {
                     && isChinaCallers.contains(portraitMenu);
         }
 
+        /** Portrait styles from China at the end of the global menu. */
+        boolean hasChinaPortraits() {
+            return hasStyleGates() && !portraitMenuFiller.isEmpty();
+        }
+
         Properties toProperties(String apkStamp) {
             Properties p = new Properties();
             p.setProperty(KEY_SCHEMA_VER, SCHEMA_VER);
@@ -186,11 +203,13 @@ final class NiceGalleryDexResolver {
             p.setProperty("portraitGenerator", portraitGenerator);
             p.setProperty("portraitMenu", portraitMenu);
             p.setProperty("portraitIdAssigner", portraitIdAssigner);
+            p.setProperty("portraitMenuFiller", portraitMenuFiller);
             p.setProperty("isChinaCallers", String.join(SPEC_SEPARATOR, isChinaCallers));
             p.setProperty("isNotChinaCallers", String.join(SPEC_SEPARATOR, isNotChinaCallers));
             p.setProperty("deoptimizeTargets", String.join(SPEC_SEPARATOR, deoptimizeTargets));
             p.setProperty("creativeProblem", creativeProblem);
             p.setProperty("styleProblem", styleProblem);
+            p.setProperty("chinaPortraitProblem", chinaPortraitProblem);
             return p;
         }
 
@@ -204,11 +223,13 @@ final class NiceGalleryDexResolver {
             portraitGenerator = getOrEmpty(p, "portraitGenerator");
             portraitMenu = getOrEmpty(p, "portraitMenu");
             portraitIdAssigner = getOrEmpty(p, "portraitIdAssigner");
+            portraitMenuFiller = getOrEmpty(p, "portraitMenuFiller");
             isChinaCallers = splitSpecs(getOrEmpty(p, "isChinaCallers"));
             isNotChinaCallers = splitSpecs(getOrEmpty(p, "isNotChinaCallers"));
             deoptimizeTargets = splitSpecs(getOrEmpty(p, "deoptimizeTargets"));
             creativeProblem = getOrEmpty(p, "creativeProblem");
             styleProblem = getOrEmpty(p, "styleProblem");
+            chinaPortraitProblem = getOrEmpty(p, "chinaPortraitProblem");
         }
 
         private static List<String> splitSpecs(String joined) {
@@ -247,7 +268,10 @@ final class NiceGalleryDexResolver {
                             ? "ok[" + callerKey(portraitGenerator)
                                     + ", " + callerKey(portraitMenu)
                                     + ", " + callerKey(portraitIdAssigner) + "]"
-                            : "<" + styleProblem + ">");
+                            : "<" + styleProblem + ">")
+                    + ", chinaPortraits=" + (hasChinaPortraits()
+                            ? callerKey(portraitMenuFiller)
+                            : "<" + chinaPortraitProblem + ">");
         }
     }
 
@@ -358,13 +382,17 @@ final class NiceGalleryDexResolver {
                 int idxMccKey = out.setMccMethod.isEmpty() ? t.findString(ANCHOR_VCC_MCC_KEY) : -1;
                 int idxSetCountry = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_SET_COUNTRY) : -1;
                 int idxCountryKey = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_COUNTRY_KEY) : -1;
+                int idxTaskId = out.envelopeClass.isEmpty() ? t.findString(ANCHOR_VCC_TASK_ID) : -1;
+                int idxOutputFiles = out.envelopeClass.isEmpty() ? t.findString(ANCHOR_VCC_OUTPUT_FILES) : -1;
 
                 boolean lookReply = idxServerLog >= 0 && idxServerLatency >= 0 && idxUploadLatency >= 0;
                 boolean lookRequester = idxLvmPref >= 0 && idxEndpointKey >= 0 && idxTryGet >= 0;
                 boolean lookFetch = idxGetEndpoint >= 0 && idxNextCallable >= 0;
                 boolean lookMcc = idxSetMcc >= 0 && idxMccKey >= 0;
                 boolean lookCountry = idxSetCountry >= 0 && idxCountryKey >= 0;
-                if (!lookReply && !lookRequester && !lookFetch && !lookMcc && !lookCountry) {
+                boolean lookEnvelope = idxTaskId >= 0 && idxOutputFiles >= 0;
+                if (!lookReply && !lookRequester && !lookFetch && !lookMcc && !lookCountry
+                        && !lookEnvelope) {
                     continue;
                 }
 
@@ -404,7 +432,12 @@ final class NiceGalleryDexResolver {
                             && isStatic
                             && "(Landroid/content/Context;Ljava/util/Map;)".equals(sig[2])
                             && "Ljava/util/Map;".equals(sig[1]);
-                    if (!wantReply && !wantRequester && !wantFetch && !wantMcc && !wantCountry) {
+                    boolean wantEnvelope = lookEnvelope
+                            && out.envelopeClass.isEmpty()
+                            && "<init>".equals(sig[0])
+                            && "(Landroid/os/Bundle;)".equals(sig[2]);
+                    if (!wantReply && !wantRequester && !wantFetch && !wantMcc && !wantCountry
+                            && !wantEnvelope) {
                         return;
                     }
                     strings.clear();
@@ -436,6 +469,11 @@ final class NiceGalleryDexResolver {
                             && strings.contains(idxSetCountry)
                             && strings.contains(idxCountryKey)) {
                         out.setCountryCodeMethod = spec;
+                    }
+                    if (wantEnvelope
+                            && strings.contains(idxTaskId)
+                            && strings.contains(idxOutputFiles)) {
+                        out.envelopeClass = descriptorToJavaName(classDesc);
                     }
                 });
             }
@@ -663,6 +701,11 @@ final class NiceGalleryDexResolver {
         if (out.styleProblem.isEmpty()) {
             out.portraitIdAssigner = scan.portraitIdAssigners.get(0);
             out.portraitMenu = menus.get(0);
+            out.chinaPortraitProblem =
+                    notSingle("portraitMenuFiller", scan.portraitMenuFillers);
+            if (out.chinaPortraitProblem.isEmpty()) {
+                out.portraitMenuFiller = scan.portraitMenuFillers.get(0);
+            }
             out.isChinaCallers = new ArrayList<>(isChinaCallers);
             deoptimizeTargets.add(out.portraitMenu);
         }
@@ -676,6 +719,7 @@ final class NiceGalleryDexResolver {
         final List<String> sketchMethods = new ArrayList<>();
         final List<String> portraitGenerators = new ArrayList<>();
         final List<String> portraitIdAssigners = new ArrayList<>();
+        final List<String> portraitMenuFillers = new ArrayList<>();
         final Set<String> globalMenuClasses = new HashSet<>();
     }
 
@@ -811,6 +855,7 @@ final class NiceGalleryDexResolver {
         int portraitString = t.findString(ANCHOR_PORTRAIT_GENERATOR);
         int chinaIdString = t.findString(ANCHOR_CHINA_PORTRAIT_ID);
         int globalMenuString = t.findString(ANCHOR_GLOBAL_PORTRAIT_MENU);
+        int chinaMenuString = t.findString(ANCHOR_CHINA_PORTRAIT_MENU);
         Set<Integer> suffixes = new HashSet<>();
         for (String suffix : CHINA_PRODUCT_SUFFIXES) {
             int idx = t.findString(suffix);
@@ -835,6 +880,11 @@ final class NiceGalleryDexResolver {
             }
             if (strings.contains(globalMenuString)) {
                 out.globalMenuClasses.add(classDesc);
+                String[] sig = t.signature(methodIdx);
+                if (!isStatic && strings.contains(chinaMenuString)
+                        && "V".equals(sig[1]) && "()".equals(sig[2])) {
+                    out.portraitMenuFillers.add(methodSpec(classDesc, sig));
+                }
             }
             if (isStatic && strings.contains(chinaIdString)) {
                 String[] sig = t.signature(methodIdx);

@@ -41,6 +41,8 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     private lateinit var overseasEditPref: SwitchPreferenceCompat
     private lateinit var globalStylesPref: SwitchPreferenceCompat
     private lateinit var removeWatermarkPref: SwitchPreferenceCompat
+    private lateinit var globalStudioPref: SwitchPreferenceCompat
+    private lateinit var hideStudioMarkPref: SwitchPreferenceCompat
     private lateinit var openGalleryPref: Preference
 
     /** Whether these apps run this module, or null while unknown. */
@@ -52,9 +54,6 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val ctx = requireContext()
         val accentColor = ctx.resolveOneUiAccentColor()
         val screen = preferenceManager.createPreferenceScreen(ctx)
-
-        regionPref = serverRow(ctx) { showConnectionLog(ctx) }
-        screen.addPreference(regionPref)
 
         overseasEditPref = SwitchPreferenceCompat(ctx).apply {
             key = "nicegallery_overseas_edit"
@@ -102,6 +101,39 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
 
         screen.addPreference(InsetPreferenceCategory(ctx))
 
+        globalStudioPref = SwitchPreferenceCompat(ctx).apply {
+            key = "nicegallery_global_studio"
+            title = "外版创意工作室"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceChangeListener { _, newValue ->
+                UnlockAiPrefs.setGlobalStudioEnabled(ctx, newValue as? Boolean ?: false)
+                syncFromPrefs()
+                showStudioToast(ctx)
+                true
+            }
+        }
+        screen.addPreference(globalStudioPref)
+
+        hideStudioMarkPref = SwitchPreferenceCompat(ctx).apply {
+            key = "nicegallery_studio_hide_mark"
+            title = "去除创意工作室可见水印"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceChangeListener { _, newValue ->
+                UnlockAiPrefs.setStudioMarkHidden(ctx, newValue as? Boolean ?: false)
+                syncFromPrefs()
+                showStudioToast(ctx)
+                true
+            }
+        }
+        screen.addPreference(hideStudioMarkPref)
+
+        regionPref = serverRow(ctx) { showConnectionLog(ctx) }
+        screen.addPreference(regionPref)
+
+        screen.addPreference(InsetPreferenceCategory(ctx))
+
         openGalleryPref = Preference(ctx).apply {
             key = "nicegallery_open_gallery"
             title = "打开三星相册"
@@ -141,6 +173,9 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(aboutPref)
+
+        // Without it the last card ends at the edge of the screen and looks cut off.
+        screen.addPreference(InsetPreferenceCategory(ctx))
 
         preferenceScreen = screen
         syncFromPrefs()
@@ -195,6 +230,10 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         Toast.makeText(ctx, "重新打开图片编辑器后生效", Toast.LENGTH_SHORT).show()
     }
 
+    private fun showStudioToast(ctx: Context) {
+        Toast.makeText(ctx, "强制停止创意工作室后生效", Toast.LENGTH_SHORT).show()
+    }
+
     private fun showScopeDialog(
         ctx: Context,
         changed: Preference,
@@ -225,7 +264,9 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val region = UnlockAiPrefs.getNiceGalleryRegionOption(ctx)
         val overseasEdit = UnlockAiPrefs.isNiceGalleryOverseasEditEnabled(ctx)
         val globalStyles = UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)
-        regionPref.isEnabled = overseasEdit || globalStyles
+        val globalStudio = UnlockAiPrefs.isGlobalStudioEnabled(ctx)
+        val chinaOnly = if (UnlockAiPrefs.isChinaOnlyKept(ctx)) "，保留国行独有风格" else ""
+        regionPref.isEnabled = overseasEdit || globalStyles || globalStudio
         regionPref.summary = withLastConnection(
             ctx, if (regionPref.isEnabled) region.label else "国行"
         )
@@ -243,7 +284,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             editorActive == false -> EDITOR_MISSING
             cloudCoreActive == false ->
                 "未生效，请在模块管理器中勾选 Samsung Visual Cloud Core，并强制停止它"
-            else -> "人像、照片、宠物风格生成替换为外版服务"
+            else -> "人像、照片、宠物风格生成替换为外版服务$chinaOnly"
         }
 
         val removeWm = pendingRemoveWatermark
@@ -251,6 +292,21 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         removeWatermarkPref.isChecked = removeWm
         removeWatermarkPref.summary = if (removeWm) {
             "保存时不在左下角添加水印，仍保留隐形水印和内容凭证"
+        } else {
+            "保存时在左下角添加 AI 水印"
+        }
+
+        globalStudioPref.isChecked = globalStudio
+        globalStudioPref.summary = if (globalStudio) {
+            "风格和图片生成使用外版服务$chinaOnly"
+        } else {
+            "风格和图片生成保持国行服务商"
+        }
+
+        val hideStudioMark = UnlockAiPrefs.isStudioMarkHidden(ctx)
+        hideStudioMarkPref.isChecked = hideStudioMark
+        hideStudioMarkPref.summary = if (hideStudioMark) {
+            "预览和保存时不加水印，仍保留隐形水印和内容凭证"
         } else {
             "保存时在左下角添加 AI 水印"
         }
@@ -319,7 +375,8 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     private fun showAppDetailsPicker(ctx: Context) {
         val apps = listOf(
             "图片编辑器" to PKG_PHOTO_EDITOR,
-            "Samsung Visual Cloud Core" to PKG_CLOUD_CORE
+            "Samsung Visual Cloud Core" to PKG_CLOUD_CORE,
+            "创意工作室" to PKG_STUDIO
         )
         AlertDialog.Builder(ctx)
             .setTitle("管理应用信息")
@@ -347,6 +404,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             "未生效，请在模块管理器中勾选图片编辑器，并强制停止它"
         const val PKG_PHOTO_EDITOR = "com.sec.android.mimage.photoretouching"
         const val PKG_CLOUD_CORE = "com.samsung.android.visual.cloudcore"
+        const val PKG_STUDIO = "com.samsung.android.app.sketchbook"
         const val PKG_GALLERY = "com.sec.android.gallery3d"
     }
 }

@@ -13,6 +13,7 @@
         <package android:name="com.sec.android.daemonapp" />
         <package android:name="com.sec.android.mimage.photoretouching" />
         <package android:name="com.samsung.android.visual.cloudcore" />
+        <package android:name="com.samsung.android.app.sketchbook" />
         <package android:name="com.sec.android.gallery3d" />
     </queries>
 
