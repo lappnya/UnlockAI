@@ -15,9 +15,14 @@
 |---|---|---|
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
-| **BrowseAhead** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
+| **BrowseAhead** | 三星浏览器美版特性与外版 AI 网页摘要 | 让国行三星浏览器按美国版运行，启用 AI 搜索（Ask AI）、自定义搜索引擎和广告拦截，并放行 Ask AI 的远程版本禁用阈值。切换后需强制停止浏览器。另有默认关闭的 **外版 AI 网页摘要**，让“提取摘要”改连三星外版服务器，与 WriteUp 共用实现。 |
 | **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，手动刷新超时若仍有 15 分钟内有效缓存则优先回退保留卡片；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
-| **NiceGallery** | 图片编辑器外版 AI 修图、外版 AI 风格与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
+| **NiceGallery** | 图片编辑器和创意工作室的外版 AI 与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。<br>创意工作室另有两个默认关闭的开关：**「外版创意工作室」** 换成外版的风格、主页示例与贴纸包，改连同一个服务器；**「去除创意工作室可见水印」** 去掉左下角的“AI 生成”，图片内的 AIGC 标识与 C2PA 内容凭证保留。两者都需要勾选创意工作室与 Samsung Visual Cloud Core 作用域。 |
+| **WriteUp** | 笔记和键盘的外版文字 AI | 把三星笔记和三星键盘的联网文字 AI 改连三星外版服务器，两个应用可分别开关。键盘的写作助手在任何应用里都会使用外版服务，其中帮写的“聊天”和“评价”只有国行提供，默认保留在国行。通话摘要、录音摘要和其他应用不受影响。请求失败时直接提示错误，不会改用国行服务器。<br>*注：默认关闭。开启后，选中或输入的文字会发送到三星的境外服务器。* |
+
+外版服务器在「设置 → AI 服务商地点」统一选择（默认亚洲，可选美洲、欧洲），NiceGallery、WriteUp 与 BrowseAhead 共用。
+
+外版没有的功能由「设置 → 保留国行独有功能」统一决定，默认开启：图片编辑器的 7 种人像风格、创意工作室的 5 种图片风格，以及键盘帮写的“聊天”和“评价”继续连接国行服务器。关闭后全部使用外版。
 
 ---
 
@@ -34,25 +39,22 @@
 
 安装 APK 后在 LSPosed 中启用 **UnlockAI**，按需勾选以下作用域并重启手机（或强行停止对应目标应用）：
 
-| 作用域包名 | 对应应用 / 进程 | 所属模块 |
+| 模块 | 必须勾选 | 用到时再勾选 |
 |---|---|---|
-| `android` | 系统框架（`system_server`） | NotiSum |
-| `com.android.systemui` | 系统界面（通知栏摘要与星光动画） | NotiSum |
-| `com.samsung.android.intellivoiceservice` | SamsungIntelliVoiceServices | NotiSum（本地 1B 桥接） |
-| `com.samsung.android.offline.languagemodel.chn` | 国行端侧大模型调度（AICoreCHN） | NotiSum（本地 1B 桥接） |
-| `com.sec.android.app.shealth` | 三星健康（国际版） | HealthIn |
-| `com.sec.android.app.sbrowser` | 三星浏览器 | BrowseAhead |
-| `com.sec.android.daemonapp` | 三星天气 | WeatherGo |
-| `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（实验性天气壁纸） |
-| `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（实验性天气壁纸） |
-| `com.sec.android.mimage.photoretouching` | 三星图片编辑器 | NiceGallery |
-| `com.samsung.android.visual.cloudcore` | Samsung Visual Cloud Core | NiceGallery（仅「外版 AI 风格」需要） |
+| **NotiSum** | 系统框架 `android`<br>系统界面 `com.android.systemui` | 本地模型：SamsungIntelliVoiceServices `com.samsung.android.intellivoiceservice` 与 AICoreCHN `com.samsung.android.offline.languagemodel.chn` |
+| **HealthIn** | 三星健康国际版 `com.sec.android.app.shealth` | |
+| **BrowseAhead** | 三星浏览器 `com.sec.android.app.sbrowser` | 外版 AI 网页摘要：SamsungIntelliVoiceServices |
+| **WeatherGo** | 三星天气 `com.sec.android.daemonapp` | 实验性天气壁纸：壁纸与样式 `com.samsung.android.app.dressroom` 与动态壁纸引擎 `com.samsung.android.wallpaper.live` |
+| **NiceGallery** | 图片编辑器 `com.sec.android.mimage.photoretouching` | 外版 AI 风格：Samsung Visual Cloud Core `com.samsung.android.visual.cloudcore`<br>创意工作室的两个开关：创意工作室 `com.samsung.android.app.sketchbook` 与 Samsung Visual Cloud Core |
+| **WriteUp** | SamsungIntelliVoiceServices | |
+
+SamsungIntelliVoiceServices 由 NotiSum（本地模型）、BrowseAhead（外版 AI 网页摘要）与 WriteUp 共用，取消勾选会同时影响这三处。它和 Samsung Visual Cloud Core 都是多个三星应用共用的系统服务，模块按每个请求的来源应用分别判断，只有已开启的应用会改用外版服务器。
 
 ---
 
 ## 架构与 Hook 逻辑思维导图
 
-五个模块统一由 `HookEntry` 按目标包名分发，并通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`、`/nicegallery`），所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
+六个模块统一由 `HookEntry` 按目标包名分发，前五个通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`、`/nicegallery`），SamsungIntelliVoiceServices 看不到 UnlockAI，WriteUp 与外版 AI 网页摘要的设置改由 UnlockAI 主动推送。所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
 
 ### 1. NotiSum（智能通知摘要与规则管理）
 
@@ -128,7 +130,7 @@ flowchart LR
     H4 --> H4d["解析 title 与正文回传卡片 (日志仅记字数); 失败用 newLorj 双参构造回退原生规则"]
 ```
 
-### 3. BrowseAhead（三星浏览器 Ask AI）
+### 3. BrowseAhead（三星浏览器美版特性与 Ask AI）
 
 ```mermaid
 flowchart LR
@@ -136,11 +138,12 @@ flowchart LR
 
     AA --> A1["生命周期与配置同步"]
     A1 --> A1a["HookEntry 跳过 Chromium 渲染等子进程, 仅注入主进程"]
-    A1 --> A1b["Application.onCreate 监听 /askai, 首次同步后 5 分钟 TTL 后台异步刷新"]
+    A1 --> A1b["Application.attach 先取设置并定下本次运行用哪个版本, onCreate 监听 /askai, 之后 5 分钟 TTL 后台异步刷新"]
 
     AA --> A2["核心解锁 Hook 点 (含 SBrowserDexResolver 升级兜底)"]
     A2 --> A2a["总开关开启: WebAgentFeatureUtils.getWebAgentAiVersion(Context) 返回 1 (绕过 99999999 禁用阈值)"]
-    A2 --> A2b["地区限制开关开启: CountryUtil.shouldExcludeAIEngine() 返回 false (跳过内置大陆排除名单)"]
+    A2 --> A2b["美版浏览器特性开启: AppInfo.isCnApk() 返回 false, CountryUtil 与 SystemProperties 的国家代码返回 US, 四处缺一则整体不启用"]
+    A2 --> A2c["旧版浏览器缺少以上接入点时: 只让 CountryUtil.shouldExcludeAIEngine() 返回 false"]
 ```
 
 ### 4. WeatherGo（三星天气换源与天气壁纸）
@@ -172,7 +175,7 @@ flowchart LR
     W3 --> W3c["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过 visionlvm 下载弹窗 (不支持 AI 照片重绘)"]
 ```
 
-### 5. NiceGallery（图片编辑器外版 AI 修图、外版 AI 风格与去可见水印）
+### 5. NiceGallery（图片编辑器和创意工作室的外版 AI 与去可见水印）
 
 ```mermaid
 flowchart LR
@@ -200,9 +203,41 @@ flowchart LR
 
     NG --> N5["外版 AI 风格 (单独开关, 默认关)"]
     N5 --> N5a["人像菜单与风格 ID 换成外版, 照片与宠物风格 ID 逐项对应到外版"]
+    N5 --> N5f["保留国行独有功能: 外版没有的 7 种人像风格接在菜单后面, 菜单与风格 ID 必须同时改成功, 否则只列外版"]
     N5 --> N5b["com.samsung.android.visual.cloudcore · NiceGalleryCloudCoreHook"]
     N5b --> N5c["NiceGalleryLink: 编辑器启动时告知所用风格版本, 收到应答才启用外版 (未勾选作用域则保持国行)"]
-    N5b --> N5d["源头拦截请求入口与配置服务器拉取 (无全局 SharedPreferences 拦截, 清数据首枪锁定集群), 恢复国行后丢弃海外节点"]
+    N5b --> N5e["按请求来源判断: 图片编辑器与创意工作室各看自己的开关, 其他应用保持国行, 外版地址存独立文件, 国家码仅在发起请求的线程内改写"]
+    N5b --> N5g["国行独有的风格名带标记发来, 按请求编号记下后去掉标记, 只有这一次请求留在国行"]
+    N5b --> N5d["源头拦截请求入口与配置服务器拉取 (无全局 SharedPreferences 拦截, 清数据首枪锁定集群), 不改三星自己保存的服务器地址"]
+
+    NG --> N6["创意工作室 (两个单独开关, 默认关) · com.samsung.android.app.sketchbook · CreativeStudioHook"]
+    N6 --> N6a["创意工作室看不到 UnlockAI, 由 Samsung Visual Cloud Core 转告开关, 收不到应答时沿用上一次的设置"]
+    N6 --> N6b["国行判断只在生成风格与主页示例列表时改写, 外版风格存独立数据库, 关闭后国行风格原样恢复"]
+    N6 --> N6c["开放贴纸包; 旧项目中外版也有的 7 种国行风格换成外版名称, 其余 5 种按「保留国行独有功能」留在国行或保持报错"]
+    N6 --> N6d["去可见水印只跳过左下角绘制与预览, 保留 AIGC 标识与 C2PA 内容凭证"]
+```
+
+### 6. WriteUp（笔记和键盘的外版文字 AI，BrowseAhead 的外版 AI 网页摘要共用此实现）
+
+```mermaid
+flowchart LR
+    WU["WriteUp 文字 AI 模块 (仅主进程 com.samsung.android.intellivoiceservice)"]
+
+    WU --> W1["设置传递"]
+    W1 --> W1a["TextAiLink: UnlockAI 主动调用 SupportedFeatureProvider, 只接受 com.lapp.unlockai, 设置保存在服务自己的目录"]
+    W1 --> W1b["同一次调用返回是否生效和各应用的上次连接, 关闭后下一次请求即恢复国行"]
+
+    WU --> W2["按应用切换服务器"]
+    W2 --> W2a["ScsSingleModal / ScsMultiModalRequestExecutor: 发送前按请求头 package-name 判断该应用是否开启, 只替换这次请求的连接"]
+    W2 --> W2b["SemSystemProperties: 仅在发送请求的线程内改写国家码 (KR / US / GB)"]
+    W2 --> W2c["连接外版失败时返回网络错误, 不改用国行"]
+    W2 --> W2d["TextAiComposer: 键盘帮写去掉国行专用的 feature_type, 长度从档位换成外版的句子数; 聊天与评价只有国行提供, 按「保留国行独有功能」留在国行或按标准生成"]
+    W2 --> W2e["TextAiSummaryKeys: 外版返回的网页摘要有时字段名不同, 按位置改回国行浏览器认的 title 与 summary"]
+    W2 --> W2f["TextAiOutline: 键盘的分段小结先整理成完整的小节再交给键盘, 小标题在前, 其他格式原样放行"]
+
+    WU --> W3["安全边界"]
+    W3 --> W3a["按类型与签名唯一匹配, 任一接入点缺失或不唯一则整体不启用并写日志"]
+    W3 --> W3b["不改服务保存的服务器地址, 不影响其他应用; 记录只含服务器、供应商代号与耗时, 不含文字"]
 ```
 
 ---
@@ -211,7 +246,7 @@ flowchart LR
 
 1. **绝不修改系统分区**：全部能力仅在目标进程内存中生效；关闭模块开关或取消作用域后重启即可恢复原厂状态。
 2. **本地加密存储密钥**：API Key 通过 `AndroidKeyStore` AES-GCM 硬件密钥库加密保存在本机私有沙盒中，禁止系统备份与云迁移（`allowBackup="false"`），绝不跨进程暴露或上传至任何开发者服务器。
-3. **强制 HTTPS 加密**：拒绝明文 `http://` 接口连接，云端请求仅直连你自己填写的模型服务地址。
+3. **强制 HTTPS 加密**：拒绝明文 `http://` 接口连接，NotiSum 与 HealthIn 的云端请求仅直连你自己填写的模型服务地址。NiceGallery、WriteUp 与 BrowseAhead 的外版 AI 网页摘要使用三星自己的服务器，开启后图片或文字会发送到所选的三星境外服务器。
 4. **零明文隐私日志**：通知原文、摘要正文、健康洞察标题原文与 API Key 均不写入调试日志。
 5. **后台稳定性建议**：若使用 NotiSum 网络/混合模式或 HealthIn 云端健康助手，建议在系统设置中将 UnlockAI 的电池策略设为「不受限制」，以免息屏后后台请求被系统省电中断。
 
