@@ -2,61 +2,41 @@ package com.lapp.unlockai;
 
 import android.content.Context;
 import android.os.Looper;
-import android.os.SystemClock;
 import de.robv.android.xposed.XposedHelpers;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Enriches China CP (HUA/BW) Weather objects with TWC high-tier card data
- * (Radar, Pollen, ActivityForecast/LifeStyle, and unique Insight items)
- * using the app's built-in TwcWeatherAndLocationApi and ConvertRemoteWeather.
+ * Clean native-refresh China hybrid enrichment helper.
  *
- * Key design guarantees:
- * - Per-worker manual refresh tracking + generation counter: background refreshes never
- *   stomp manual refreshes, overlapping workers never clear each other, and no-pollen /
- *   winter cities saved multiple times within the same manual refresh never double-fetch.
- * - Active cancellation on timeout: interrupts the pool task and throws
- *   CancellationException from the Flow collector to halt upstream emissions.
- * - Graceful manual-refresh fallback: if a manual TWC fetch fails or times out while a
- *   non-expired (<15m) cache entry exists, reuses that valid cache so cards do not vanish.
- * - Negative caching & concurrency deduplication for TwcSearchApi coordinate resolution.
- * - Non-blocking radar apiKey & LOD handling delegated to WeatherRadarTuner.
+ * Fetches TWC high-tier card data (Radar, Pollen, ActivityForecast/LifeStyle, and
+ * unique Insight items) directly during Samsung Weather's native remote conversion
+ * phase using the real latitude/longitude present before DB-save privacy stripping.
+ *
+ * Design principles:
+ * - Zero coordinate guessing (never calls TwcSearchApi).
+ * - Zero custom weather cache, manual/background state machine, or custom timeouts.
+ * - Native OkHttp timeouts & native error propagation: TWC failures resume the
+ *   caller's Kotlin Continuation with the original Result.Failure so Samsung Weather
+ *   shows its standard refresh-failed state.
+ * - Radar apiKey & adaptive LOD remain delegated to WeatherRadarTuner (non-blocking).
  */
 final class WeatherHybridHelper {
-    private static final long TWC_TIMEOUT_SEC = 60L;
-    private static final long SEARCH_TIMEOUT_SEC = 15L;
-    private static final long CONVERT_TIMEOUT_SEC = 15L;
-    private static final long CACHE_TTL_MS = 15L * 60L * 1000L;
-    private static final long MANUAL_REFRESH_WINDOW_MS = 120L * 1000L;
-    private static final long SEARCH_ERROR_COOLDOWN_MS = 10L * 60L * 1000L;
-    private static final long SEARCH_NOT_FOUND_COOLDOWN_MS = 30L * 60L * 1000L;
-    private static final int MAX_TWC_CACHE_ENTRIES = 32;
-    private static final int MAX_CITY_COORD_CACHE_ENTRIES = 64;
-
     private static final String TWC_WEATHER_API_CLASS =
             "com.samsung.android.weather.networkapi.api.api.twc.TwcWeatherAndLocationApi";
-    private static final String TWC_SEARCH_API_CLASS =
-            "com.samsung.android.weather.networkapi.api.api.twc.TwcSearchApi";
     private static final String GEOCODE_CLASS =
             "com.samsung.android.weather.networkapi.api.model.input.Geocode";
     private static final String UNIT_GROUP_METRIC_CLASS =
@@ -69,88 +49,28 @@ final class WeatherHybridHelper {
             "com.samsung.android.weather.networkapi.config.ForecastProvider$TheWeatherChannel";
     private static final String DEFAULT_TWC_BASE_URL = "https://api.weather.com/";
 
-    private static final AtomicInteger HYBRID_THREAD_SEQ = new AtomicInteger(1);
-    private static final ExecutorService HYBRID_EXECUTOR = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "UnlockAI-WeatherHybrid-" + HYBRID_THREAD_SEQ.getAndIncrement());
-        t.setDaemon(true);
-        return t;
-    });
-    private static final AtomicInteger SEARCH_THREAD_SEQ = new AtomicInteger(1);
-    private static final ExecutorService SEARCH_EXECUTOR = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "UnlockAI-WeatherSearch-" + SEARCH_THREAD_SEQ.getAndIncrement());
-        t.setDaemon(true);
-        return t;
-    });
+    private static final Set<Object> OWN_TWC_CONTAINERS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
 
-    private static final ConcurrentHashMap<String, CacheEntry> TWC_CACHE =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, CoordEntry> CITY_COORD_CACHE =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, InFlightTask<Object>> IN_FLIGHT_FETCH =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, InFlightTask<double[]>> IN_FLIGHT_SEARCH =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Integer, Long> ACTIVE_MANUAL_WORKERS =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<Integer, Long> FINISHED_MANUAL_WORKERS =
-            new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> FAILED_MANUAL_GEN =
-            new ConcurrentHashMap<>();
-    private static final AtomicLong MANUAL_REFRESH_GEN = new AtomicLong(0L);
-
-    private static final AtomicBoolean LOGGED_MERGE_SUCCESS = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_CREDS_ERROR = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_FETCH_ERROR = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_SEARCH_ERROR = new AtomicBoolean(false);
-    private static final AtomicBoolean LOGGED_MERGE_ERROR = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONVERTER_READY = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_TWC_CREDS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_CREDS_ERROR = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_MISSING_COORDS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_FETCH_ERROR = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_MERGE_SUCCESS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_MERGE_ERROR = new AtomicBoolean(false);
 
     private static volatile Object sConvertRemoteWeather;
     private static volatile String sTwcApiKey;
     private static volatile String sTwcBaseUrl;
     private static volatile String sTwcPartnerCode;
 
-    private static final class CacheEntry {
-        final Object twcWeather;
-        final long timestampMs;
-        final long manualRefreshGen;
+    static final class TwcFetchFailure extends Exception {
+        final Object rawKotlinFailure;
 
-        CacheEntry(Object twcWeather, long timestampMs, long manualRefreshGen) {
-            this.twcWeather = twcWeather;
-            this.timestampMs = timestampMs;
-            this.manualRefreshGen = manualRefreshGen;
-        }
-    }
-
-    private static final class CoordEntry {
-        final double[] coords;
-        final long timestampMs;
-        final long expireAtMs;
-
-        CoordEntry(double[] coords, long timestampMs, long expireAtMs) {
-            this.coords = coords;
-            this.timestampMs = timestampMs;
-            this.expireAtMs = expireAtMs;
-        }
-
-        boolean isExpired(long nowMs) {
-            return nowMs >= expireAtMs;
-        }
-    }
-
-    private static final class InFlightTask<T> {
-        final CompletableFuture<T> result = new CompletableFuture<>();
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
-        volatile Future<?> workerFuture;
-
-        void cancelOnTimeout() {
-            cancelled.set(true);
-            Future<?> wf = workerFuture;
-            if (wf != null) {
-                wf.cancel(true);
-            }
-            result.complete(null);
+        TwcFetchFailure(Object rawKotlinFailure, Throwable cause) {
+            super(cause != null ? cause.getMessage() : "TWC fetch failed", cause);
+            this.rawKotlinFailure = rawKotlinFailure;
         }
     }
 
@@ -250,59 +170,87 @@ final class WeatherHybridHelper {
         return sTwcPartnerCode;
     }
 
-    static void onRefreshWorkerStarted(Object worker, boolean isManual) {
-        if (!isManual || worker == null) {
-            return;
-        }
-        long now = SystemClock.elapsedRealtime();
-        pruneExpiredWorkerMap(ACTIVE_MANUAL_WORKERS, now);
-        pruneExpiredWorkerMap(FINISHED_MANUAL_WORKERS, now);
-        int workerId = System.identityHashCode(worker);
-        // Ignore final coroutine resume of a worker that already invoked success/failure/idle/cancel.
-        Long finishedUntil = FINISHED_MANUAL_WORKERS.get(workerId);
-        if (finishedUntil != null && now <= finishedUntil) {
-            return;
-        }
-        Long prev = ACTIVE_MANUAL_WORKERS.put(workerId, now + MANUAL_REFRESH_WINDOW_MS);
-        // RefreshWorker.run is a suspend function and can be re-entered on coroutine resume;
-        // only advance generation when a new manual worker instance starts.
-        if (prev == null) {
-            MANUAL_REFRESH_GEN.incrementAndGet();
-        }
+    static boolean isOwnTwcContainer(Object container) {
+        return container != null && OWN_TWC_CONTAINERS.contains(container);
     }
 
-    static void onRefreshWorkerEnded(Object worker) {
-        if (worker == null) {
-            return;
-        }
-        int workerId = System.identityHashCode(worker);
-        Long removed = ACTIVE_MANUAL_WORKERS.remove(workerId);
-        if (removed != null) {
-            long now = SystemClock.elapsedRealtime();
-            pruneExpiredWorkerMap(FINISHED_MANUAL_WORKERS, now);
-            FINISHED_MANUAL_WORKERS.put(workerId, now + MANUAL_REFRESH_WINDOW_MS);
-        }
-    }
+    private static final class EnrichmentContinuationHandler implements InvocationHandler {
+        final ClassLoader cl;
+        final Object origCont;
+        final Class<?> weatherCls;
+        final Object targetUnits;
 
-    private static void pruneExpiredWorkerMap(ConcurrentHashMap<Integer, Long> map, long now) {
-        for (Map.Entry<Integer, Long> e : map.entrySet()) {
-            Long deadline = e.getValue();
-            if (deadline == null || now > deadline) {
-                map.remove(e.getKey(), deadline);
+        EnrichmentContinuationHandler(
+                ClassLoader cl, Object origCont, Class<?> weatherCls, Object targetUnits) {
+            this.cl = cl;
+            this.origCont = origCont;
+            this.weatherCls = weatherCls;
+            this.targetUnits = targetUnits;
+        }
+
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            if ("resumeWith".equals(name)) {
+                Object result = (args != null && args.length >= 1) ? args[0] : null;
+                if (weatherCls.isInstance(result)
+                        && WeatherGoConfig.getSnapshot().shouldEnableChinaHybrid()) {
+                    try {
+                        enrichChinaWeatherOrThrow(cl, result, targetUnits);
+                    } catch (TwcFetchFailure f) {
+                        if (f.rawKotlinFailure != null) {
+                            return invokeDelegated(
+                                    method, origCont, new Object[]{f.rawKotlinFailure});
+                        }
+                        if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                            HookEntry.logE(
+                                    "WeatherHybridHelper: TWC fetch failed without rawFailure", f);
+                        }
+                    }
+                }
+                return invokeDelegated(method, origCont, args);
             }
+            if ("equals".equals(name)) {
+                if (args != null && args.length == 1 && args[0] == proxy) {
+                    return Boolean.TRUE;
+                }
+                return origCont.equals(args != null && args.length == 1 ? args[0] : null);
+            }
+            if ("hashCode".equals(name)) {
+                return origCont.hashCode();
+            }
+            if ("toString".equals(name)) {
+                return origCont.toString();
+            }
+            return invokeDelegated(method, origCont, args);
         }
     }
 
-    private static long getActiveManualRefreshGen() {
-        if (ACTIVE_MANUAL_WORKERS.isEmpty()) {
-            return 0L;
-        }
-        long now = SystemClock.elapsedRealtime();
-        pruneExpiredWorkerMap(ACTIVE_MANUAL_WORKERS, now);
-        return ACTIVE_MANUAL_WORKERS.isEmpty() ? 0L : MANUAL_REFRESH_GEN.get();
+    static Object wrapContinuationForEnrichment(
+            ClassLoader cl,
+            Class<?> contIface,
+            Object origCont,
+            Class<?> weatherCls,
+            Object targetUnits) {
+        return Proxy.newProxyInstance(
+                cl,
+                new Class<?>[]{contIface},
+                new EnrichmentContinuationHandler(cl, origCont, weatherCls, targetUnits));
     }
 
-    static void enrichChinaWeatherIfNeeded(ClassLoader cl, Object cnWeather, Object targetUnits) {
+    static Object extractWrappedUnits(Object cont) {
+        if (cont == null || !Proxy.isProxyClass(cont.getClass())) {
+            return null;
+        }
+        InvocationHandler h = Proxy.getInvocationHandler(cont);
+        if (h instanceof EnrichmentContinuationHandler) {
+            return ((EnrichmentContinuationHandler) h).targetUnits;
+        }
+        return null;
+    }
+
+    static void enrichChinaWeatherOrThrow(
+            ClassLoader cl, Object cnWeather, Object targetUnits) throws TwcFetchFailure {
         if (cl == null || cnWeather == null || targetUnits == null) {
             return;
         }
@@ -316,278 +264,82 @@ final class WeatherHybridHelper {
             captureTwcBaseUrlIfNeeded(cl, WeatherGoConfig.getAppContext());
         }
 
-        long manualGen = getActiveManualRefreshGen();
-        boolean isManual = manualGen > 0L;
-        boolean hasRadar = hasUsableRadar(cnWeather);
-        if (!isManual && hasRadar) {
-            // Background save of an already-enriched object: keep radar tuned and skip re-fetch.
-            WeatherRadarTuner.tuneWeatherRadarsNonBlocking(cnWeather);
-            return;
-        }
-
         double[] coords = extractLatLon(cnWeather);
         if (coords == null) {
-            coords = resolveCoordsViaTwcSearch(cl, cnWeather);
-        }
-        if (coords == null) {
-            return;
-        }
-
-        double lat = coords[0];
-        double lon = coords[1];
-        String cacheKey = extractUnitKey(targetUnits)
-                + "|"
-                + String.format(Locale.US, "%.2f,%.2f", lat, lon);
-
-        long now = SystemClock.elapsedRealtime();
-        CacheEntry validEntry = TWC_CACHE.get(cacheKey);
-        if (validEntry != null && (now - validEntry.timestampMs) >= CACHE_TTL_MS) {
-            TWC_CACHE.remove(cacheKey, validEntry);
-            validEntry = null;
-        }
-
-        if (!isManual) {
-            if (validEntry != null) {
-                mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
-                return;
-            }
-            Object twcWeather = fetchTwcWeatherBlocking(cl, cacheKey, lat, lon, targetUnits);
-            if (twcWeather == null) {
-                return;
-            }
-            putTwcCache(cacheKey, twcWeather, 0L, false);
-            mergeIntoChinaWeather(cnWeather, twcWeather);
-            return;
-        }
-
-        // Manual refresh: if this city was already fetched (or already failed/timed out) in
-        // the exact same manual refresh generation, avoid double-fetching or double-waiting.
-        if (validEntry != null && validEntry.manualRefreshGen == manualGen) {
-            if (!hasRadar) {
-                mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
-            } else {
-                WeatherRadarTuner.tuneWeatherRadarsNonBlocking(cnWeather);
-            }
-            return;
-        }
-        Long failedGen = FAILED_MANUAL_GEN.get(cacheKey);
-        if (failedGen != null && failedGen == manualGen) {
-            if (validEntry != null && !hasRadar) {
-                mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
+            if (LOGGED_MISSING_COORDS.compareAndSet(false, true)) {
+                HookEntry.logI("WeatherHybridHelper: native lat/lon missing, skipped TWC");
             }
             return;
         }
 
-        Object twcWeather = fetchTwcWeatherBlocking(cl, cacheKey, lat, lon, targetUnits);
+        Object twcWeather = fetchTwcWeather(cl, coords[0], coords[1], targetUnits);
         if (twcWeather != null) {
-            FAILED_MANUAL_GEN.remove(cacheKey);
-            putTwcCache(cacheKey, twcWeather, manualGen, true);
             mergeIntoChinaWeather(cnWeather, twcWeather);
-            return;
-        }
-
-        recordFailedManualGen(cacheKey, manualGen);
-        // Manual refresh failed/timed out: fall back to still-valid (<15m) cache so cards stay.
-        if (validEntry != null) {
-            mergeIntoChinaWeather(cnWeather, validEntry.twcWeather);
-        }
-    }
-
-    private static void recordFailedManualGen(String key, long manualGen) {
-        if (FAILED_MANUAL_GEN.size() >= MAX_TWC_CACHE_ENTRIES
-                && !FAILED_MANUAL_GEN.containsKey(key)) {
-            FAILED_MANUAL_GEN.clear();
-        }
-        FAILED_MANUAL_GEN.put(key, manualGen);
-    }
-
-    private static String extractUnitKey(Object targetUnits) {
-        if (targetUnits == null) {
-            return "default";
-        }
-        String key = targetUnits.toString().trim();
-        return key.isEmpty() ? "default" : key;
-    }
-
-    private static void putTwcCache(
-            String key, Object twcWeather, long manualRefreshGen, boolean overwrite) {
-        long now = SystemClock.elapsedRealtime();
-        for (Map.Entry<String, CacheEntry> e : TWC_CACHE.entrySet()) {
-            CacheEntry val = e.getValue();
-            if (val != null && (now - val.timestampMs) >= CACHE_TTL_MS) {
-                TWC_CACHE.remove(e.getKey(), val);
-            }
-        }
-        if (TWC_CACHE.size() >= MAX_TWC_CACHE_ENTRIES && !TWC_CACHE.containsKey(key)) {
-            String oldestKey = null;
-            long oldestTs = Long.MAX_VALUE;
-            for (Map.Entry<String, CacheEntry> e : TWC_CACHE.entrySet()) {
-                CacheEntry val = e.getValue();
-                if (val != null && val.timestampMs < oldestTs) {
-                    oldestTs = val.timestampMs;
-                    oldestKey = e.getKey();
-                }
-            }
-            if (oldestKey != null) {
-                TWC_CACHE.remove(oldestKey);
-            }
-        }
-        CacheEntry fresh = new CacheEntry(twcWeather, now, manualRefreshGen);
-        if (overwrite) {
-            TWC_CACHE.put(key, fresh);
-        } else {
-            TWC_CACHE.putIfAbsent(key, fresh);
-        }
-    }
-
-    private static void putCityCoordCache(String key, double[] coords, long ttlMs) {
-        long now = SystemClock.elapsedRealtime();
-        for (Map.Entry<String, CoordEntry> e : CITY_COORD_CACHE.entrySet()) {
-            CoordEntry val = e.getValue();
-            if (val != null && val.isExpired(now)) {
-                CITY_COORD_CACHE.remove(e.getKey(), val);
-            }
-        }
-        if (CITY_COORD_CACHE.size() >= MAX_CITY_COORD_CACHE_ENTRIES
-                && !CITY_COORD_CACHE.containsKey(key)) {
-            String oldestKey = null;
-            long oldestTs = Long.MAX_VALUE;
-            for (Map.Entry<String, CoordEntry> e : CITY_COORD_CACHE.entrySet()) {
-                CoordEntry val = e.getValue();
-                if (val != null && val.timestampMs < oldestTs) {
-                    oldestTs = val.timestampMs;
-                    oldestKey = e.getKey();
-                }
-            }
-            if (oldestKey != null) {
-                CITY_COORD_CACHE.remove(oldestKey);
-            }
-        }
-        long expireAt = (ttlMs == Long.MAX_VALUE) ? Long.MAX_VALUE : (now + ttlMs);
-        CITY_COORD_CACHE.put(key, new CoordEntry(coords, now, expireAt));
-    }
-
-    private static Object fetchTwcWeatherBlocking(
-            ClassLoader cl,
-            String coordKey,
-            double lat,
-            double lon,
-            Object targetUnits) {
-        InFlightTask<Object> created = new InFlightTask<>();
-        InFlightTask<Object> existing = IN_FLIGHT_FETCH.putIfAbsent(coordKey, created);
-        InFlightTask<Object> active = existing != null ? existing : created;
-
-        if (existing == null) {
-            created.workerFuture = HYBRID_EXECUTOR.submit(() -> {
-                try {
-                    Object fetched = fetchTwcWeather(
-                            cl, lat, lon, targetUnits, created.cancelled);
-                    if (fetched == null
-                            && !created.cancelled.get()
-                            && LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
-                        HookEntry.logE("WeatherHybridHelper: TWC fetch returned null", null);
-                    }
-                    created.result.complete(fetched);
-                } catch (Throwable t) {
-                    if (!created.cancelled.get()
-                            && !(t instanceof InterruptedException)
-                            && !(t instanceof CancellationException)
-                            && LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
-                        HookEntry.logE("WeatherHybridHelper: TWC fetch failed", t);
-                    }
-                    created.result.complete(null);
-                } finally {
-                    IN_FLIGHT_FETCH.remove(coordKey, created);
-                }
-            });
-        }
-
-        try {
-            return active.result.get(TWC_TIMEOUT_SEC, TimeUnit.SECONDS);
-        } catch (TimeoutException t) {
-            active.cancelOnTimeout();
-            IN_FLIGHT_FETCH.remove(coordKey, active);
-            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
-                HookEntry.logE(
-                        "WeatherHybridHelper: TWC fetch timed out after " + TWC_TIMEOUT_SEC + "s",
-                        t);
-            }
-            return null;
-        } catch (Throwable t) {
-            if (t instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
-                HookEntry.logE("WeatherHybridHelper: waiting for TWC fetch failed", t);
-            }
-            return null;
         }
     }
 
     private static Object fetchTwcWeather(
-            ClassLoader cl,
-            double lat,
-            double lon,
-            Object targetUnits,
-            AtomicBoolean cancelled) throws Exception {
-        if (cancelled.get()) {
-            return null;
-        }
-        Class<?> geocodeCls = XposedHelpers.findClass(GEOCODE_CLASS, cl);
-        Object geocode = geocodeCls.getConstructor(double.class, double.class).newInstance(lat, lon);
+            ClassLoader cl, double lat, double lon, Object targetUnits) throws TwcFetchFailure {
+        Object container;
+        Object emptyCtxProxy;
+        try {
+            Class<?> geocodeCls = XposedHelpers.findClass(GEOCODE_CLASS, cl);
+            Object geocode =
+                    geocodeCls.getConstructor(double.class, double.class).newInstance(lat, lon);
 
-        Class<?> unitMetricCls = XposedHelpers.findClass(UNIT_GROUP_METRIC_CLASS, cl);
-        Object unitMetric = XposedHelpers.getStaticObjectField(unitMetricCls, "INSTANCE");
+            Class<?> unitMetricCls = XposedHelpers.findClass(UNIT_GROUP_METRIC_CLASS, cl);
+            Object unitMetric = XposedHelpers.getStaticObjectField(unitMetricCls, "INSTANCE");
 
-        Class<?> twcApiCls = XposedHelpers.findClass(TWC_WEATHER_API_CLASS, cl);
-        Object twcApi = XposedHelpers.getStaticObjectField(twcApiCls, "INSTANCE");
+            Class<?> twcApiCls = XposedHelpers.findClass(TWC_WEATHER_API_CLASS, cl);
+            Object twcApi = XposedHelpers.getStaticObjectField(twcApiCls, "INSTANCE");
 
-        Object flow = XposedHelpers.callMethod(
-                twcApi, "fetchWeatherAndLocation", geocode, unitMetric, 0);
-        if (flow == null || cancelled.get()) {
-            return null;
-        }
-        Object container = collectFlowFirst(cl, flow, TWC_TIMEOUT_SEC, cancelled);
-        if (container == null || cancelled.get()) {
-            return null;
+            Object flow = XposedHelpers.callMethod(
+                    twcApi, "fetchWeatherAndLocation", geocode, unitMetric, 0);
+            if (flow == null) {
+                return null;
+            }
+            Method collectMethod = findFlowCollectMethod(flow.getClass());
+            if (collectMethod == null) {
+                return null;
+            }
+            Class<?> contIface = collectMethod.getParameterTypes()[1];
+            Class<?> ctxIface = contIface.getMethod("getContext").getReturnType();
+            emptyCtxProxy = createEmptyCoroutineContextProxy(cl, ctxIface);
+
+            container = collectFlowFirst(cl, flow, collectMethod, emptyCtxProxy);
+            if (container == null) {
+                return null;
+            }
+        } catch (TwcFetchFailure f) {
+            throw f;
+        } catch (Throwable t) {
+            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC fetch setup failed", t);
+            }
+            throw new TwcFetchFailure(null, unwrapTarget(t));
         }
 
-        Method collectMethod = findFlowCollectMethod(flow.getClass());
-        if (collectMethod == null) {
-            return null;
-        }
-        Class<?> contIface = collectMethod.getParameterTypes()[1];
-        Class<?> ctxIface = contIface.getMethod("getContext").getReturnType();
-        Object emptyCtxProxy = createEmptyCoroutineContextProxy(cl, ctxIface);
         return convertContainerToWeather(cl, container, targetUnits, emptyCtxProxy);
     }
 
     private static Object collectFlowFirst(
-            ClassLoader cl, Object flow, long timeoutSec, AtomicBoolean cancelled)
-            throws Exception {
-        Method collectMethod = findFlowCollectMethod(flow.getClass());
-        if (collectMethod == null) {
-            throw new NoSuchMethodException("Flow.collect(collector, continuation) not found");
-        }
+            ClassLoader cl, Object flow, Method collectMethod, Object emptyCtxProxy)
+            throws TwcFetchFailure {
         Class<?> collectorIface = collectMethod.getParameterTypes()[0];
         Class<?> contIface = collectMethod.getParameterTypes()[1];
-        Class<?> ctxIface = contIface.getMethod("getContext").getReturnType();
-
-        Object emptyCtxProxy = createEmptyCoroutineContextProxy(cl, ctxIface);
         Object unitValue = resolveKotlinUnitOrNull(cl);
 
-        CompletableFuture<Object> resultFuture = new CompletableFuture<>();
+        CompletableFuture<Object> valueFuture = new CompletableFuture<>();
+        AtomicReference<Object> failureRef = new AtomicReference<>(null);
+
         Object collectorProxy = Proxy.newProxyInstance(
                 cl,
                 new Class<?>[]{collectorIface},
                 (proxy, method, args) -> {
                     String name = method.getName();
                     if ("emit".equals(name)) {
-                        if (cancelled.get()) {
-                            throw new CancellationException("WeatherGo flow collection cancelled");
-                        }
                         if (args != null && args.length >= 1 && args[0] != null) {
-                            resultFuture.complete(args[0]);
+                            valueFuture.complete(args[0]);
                         }
                         return unitValue;
                     }
@@ -595,87 +347,110 @@ final class WeatherHybridHelper {
                 });
 
         Object collectContProxy = createContinuationProxy(
-                cl, contIface, emptyCtxProxy, resultFuture, true);
+                cl, contIface, emptyCtxProxy, valueFuture, failureRef, true);
 
         Object ret;
         try {
             ret = collectMethod.invoke(flow, collectorProxy, collectContProxy);
         } catch (Throwable t) {
-            if (resultFuture.isDone() && !resultFuture.isCompletedExceptionally()) {
-                return resultFuture.getNow(null);
+            Object rawFail = failureRef.get();
+            Throwable cause = unwrapTarget(t);
+            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC fetch failed", cause);
             }
-            Throwable unwrapped = unwrapCancellation(t);
-            if (unwrapped instanceof CancellationException) {
-                return resultFuture.isDone() ? resultFuture.getNow(null) : null;
-            }
-            resultFuture.completeExceptionally(t);
-            throw (t instanceof Exception) ? (Exception) t : new RuntimeException(t);
+            throw new TwcFetchFailure(rawFail, cause);
         }
 
         if (!isCoroutineSuspended(ret)) {
-            return resultFuture.isDone() ? resultFuture.getNow(null) : null;
-        }
-        try {
-            return resultFuture.get(timeoutSec, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            cancelled.set(true);
-            throw e;
-        } catch (InterruptedException e) {
-            cancelled.set(true);
-            Thread.currentThread().interrupt();
-            throw e;
-        }
-    }
-
-    private static Throwable unwrapCancellation(Throwable t) {
-        Throwable cur = t;
-        int depth = 0;
-        while (cur != null && depth < 6) {
-            if (cur instanceof CancellationException) {
-                return cur;
+            Object rawFail = failureRef.get();
+            if (rawFail != null) {
+                Throwable ex = extractKotlinFailureException(rawFail);
+                if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                    HookEntry.logE("WeatherHybridHelper: TWC fetch failed", ex);
+                }
+                throw new TwcFetchFailure(rawFail, ex);
             }
-            cur = cur.getCause();
-            depth++;
+            return valueFuture.isDone() ? valueFuture.getNow(null) : null;
         }
-        return t;
-    }
 
-    private static boolean isCoroutineSuspended(Object ret) {
-        if (ret instanceof Enum) {
-            return "COROUTINE_SUSPENDED".equals(((Enum<?>) ret).name());
+        try {
+            return valueFuture.get();
+        } catch (ExecutionException e) {
+            Object rawFail = failureRef.get();
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC fetch failed", cause);
+            }
+            throw new TwcFetchFailure(rawFail, cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new TwcFetchFailure(null, e);
         }
-        return "COROUTINE_SUSPENDED".equals(String.valueOf(ret));
     }
 
     private static Object convertContainerToWeather(
             ClassLoader cl,
             Object container,
             Object targetUnits,
-            Object emptyCtxProxy) throws Exception {
+            Object emptyCtxProxy) throws TwcFetchFailure {
         Object converter = sConvertRemoteWeather;
         if (converter == null) {
             return null;
         }
         Method invokeMethod = findConvertInvokeMethod(converter.getClass());
         if (invokeMethod == null) {
-            throw new NoSuchMethodException("ConvertRemoteWeather.invoke*(3 args) not found");
+            return null;
         }
-
+        Class<?> weatherCls = XposedHelpers.findClass(WEATHER_CLASS, cl);
         Class<?> contIface = invokeMethod.getParameterTypes()[2];
         CompletableFuture<Object> convertFuture = new CompletableFuture<>();
+        AtomicReference<Object> failureRef = new AtomicReference<>(null);
         Object convertContProxy = createContinuationProxy(
-                cl, contIface, emptyCtxProxy, convertFuture, false);
+                cl, contIface, emptyCtxProxy, convertFuture, failureRef, false);
 
-        Object ret = invokeMethod.invoke(converter, container, targetUnits, convertContProxy);
-        Class<?> weatherCls = XposedHelpers.findClass(WEATHER_CLASS, cl);
+        OWN_TWC_CONTAINERS.add(container);
+        Object ret;
+        try {
+            ret = invokeMethod.invoke(converter, container, targetUnits, convertContProxy);
+        } catch (Throwable t) {
+            Object rawFail = failureRef.get();
+            Throwable cause = unwrapTarget(t);
+            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC convert failed", cause);
+            }
+            throw new TwcFetchFailure(rawFail, cause);
+        } finally {
+            OWN_TWC_CONTAINERS.remove(container);
+        }
+
         if (weatherCls.isInstance(ret)) {
             return ret;
         }
         if (!isCoroutineSuspended(ret)) {
+            Object rawFail = failureRef.get();
+            if (rawFail != null) {
+                Throwable ex = extractKotlinFailureException(rawFail);
+                if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                    HookEntry.logE("WeatherHybridHelper: TWC convert failed", ex);
+                }
+                throw new TwcFetchFailure(rawFail, ex);
+            }
             return null;
         }
-        Object twcWeather = convertFuture.get(CONVERT_TIMEOUT_SEC, TimeUnit.SECONDS);
-        return weatherCls.isInstance(twcWeather) ? twcWeather : null;
+        try {
+            Object twcWeather = convertFuture.get();
+            return weatherCls.isInstance(twcWeather) ? twcWeather : null;
+        } catch (ExecutionException e) {
+            Object rawFail = failureRef.get();
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            if (LOGGED_FETCH_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("WeatherHybridHelper: TWC convert failed", cause);
+            }
+            throw new TwcFetchFailure(rawFail, cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new TwcFetchFailure(null, e);
+        }
     }
 
     private static void mergeIntoChinaWeather(Object cnWeather, Object twcWeather) {
@@ -686,7 +461,7 @@ final class WeatherHybridHelper {
         int lifeCount = 0;
         int insightsCount = 0;
 
-        // 1. Radar & supplements (synchronous apiKey + strictly non-blocking LOD tuning)
+        // 1. Radar & supplements (synchronous apiKey + non-blocking LOD tuning)
         try {
             String twcKey = sTwcApiKey;
             Object radar = XposedHelpers.callMethod(twcWeather, "getRadar");
@@ -727,7 +502,8 @@ final class WeatherHybridHelper {
         // 2. Pollen index (both PollenIndex object and Condition.indexList types 66/67/68)
         try {
             Object twcObs = XposedHelpers.callMethod(twcWeather, "getCurrentObservation");
-            Object twcCond = twcObs != null ? XposedHelpers.callMethod(twcObs, "getCondition") : null;
+            Object twcCond =
+                    twcObs != null ? XposedHelpers.callMethod(twcObs, "getCondition") : null;
             Object cnObs = XposedHelpers.callMethod(cnWeather, "getCurrentObservation");
             Object cnCond = cnObs != null ? XposedHelpers.callMethod(cnObs, "getCondition") : null;
             if (twcCond != null && cnCond != null) {
@@ -767,7 +543,7 @@ final class WeatherHybridHelper {
             }
         }
 
-        // 3. Activity forecast (LifeStyle): replace China list (missing icons / raw IDs) with TWC
+        // 3. Activity forecast (LifeStyle): replace China list with TWC
         try {
             Object life = XposedHelpers.callMethod(twcWeather, "getLifeStyleContent");
             if (life instanceof List && !((List<?>) life).isEmpty()) {
@@ -933,173 +709,6 @@ final class WeatherHybridHelper {
         }
     }
 
-    private static boolean hasUsableRadar(Object cnWeather) {
-        try {
-            Object radar = XposedHelpers.callMethod(cnWeather, "getRadar");
-            if (radar == null) {
-                return false;
-            }
-            Object url = XposedHelpers.callMethod(radar, "getUrl");
-            Object image = XposedHelpers.callMethod(radar, "getImage");
-            return isNonEmptyString(url) || isNonEmptyString(image);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static double[] resolveCoordsViaTwcSearch(ClassLoader cl, Object cnWeather) {
-        final String cityCacheKey;
-        final String cityName;
-        final String stateName;
-        try {
-            Object location = XposedHelpers.callMethod(cnWeather, "getLocation");
-            if (location == null) {
-                return null;
-            }
-            String key = safeTrimString(XposedHelpers.callMethod(location, "getKey"));
-            cityName = safeTrimString(XposedHelpers.callMethod(location, "getCityName"));
-            stateName = safeTrimString(XposedHelpers.callMethod(location, "getStateName"));
-            cityCacheKey = !key.isEmpty() ? key : (cityName + "|" + stateName);
-        } catch (Throwable ignored) {
-            return null;
-        }
-
-        long now = SystemClock.elapsedRealtime();
-        CoordEntry cached = CITY_COORD_CACHE.get(cityCacheKey);
-        if (cached != null) {
-            if (!cached.isExpired(now)) {
-                return cached.coords;
-            }
-            CITY_COORD_CACHE.remove(cityCacheKey, cached);
-        }
-        if (cityName.isEmpty()) {
-            return null;
-        }
-
-        InFlightTask<double[]> created = new InFlightTask<>();
-        InFlightTask<double[]> existing = IN_FLIGHT_SEARCH.putIfAbsent(cityCacheKey, created);
-        InFlightTask<double[]> active = existing != null ? existing : created;
-
-        if (existing == null) {
-            created.workerFuture = SEARCH_EXECUTOR.submit(() -> {
-                try {
-                    double[] resolved = executeTwcSearchForCoords(
-                            cl, cityName, stateName, created.cancelled);
-                    if (resolved != null) {
-                        putCityCoordCache(cityCacheKey, resolved, Long.MAX_VALUE);
-                    } else if (!created.cancelled.get()) {
-                        // Confirmed not found (no network error): cache negative result for 30m.
-                        putCityCoordCache(cityCacheKey, null, SEARCH_NOT_FOUND_COOLDOWN_MS);
-                    }
-                    created.result.complete(resolved);
-                } catch (Throwable t) {
-                    if (!created.cancelled.get()) {
-                        putCityCoordCache(cityCacheKey, null, SEARCH_ERROR_COOLDOWN_MS);
-                        if (!(t instanceof InterruptedException)
-                                && !(t instanceof CancellationException)
-                                && LOGGED_SEARCH_ERROR.compareAndSet(false, true)) {
-                            HookEntry.logE(
-                                    "WeatherHybridHelper: resolveCoordsViaTwcSearch failed", t);
-                        }
-                    }
-                    created.result.complete(null);
-                } finally {
-                    IN_FLIGHT_SEARCH.remove(cityCacheKey, created);
-                }
-            });
-        }
-
-        try {
-            return active.result.get(SEARCH_TIMEOUT_SEC, TimeUnit.SECONDS);
-        } catch (TimeoutException t) {
-            active.cancelOnTimeout();
-            IN_FLIGHT_SEARCH.remove(cityCacheKey, active);
-            putCityCoordCache(cityCacheKey, null, SEARCH_ERROR_COOLDOWN_MS);
-            if (LOGGED_SEARCH_ERROR.compareAndSet(false, true)) {
-                HookEntry.logE("WeatherHybridHelper: TwcSearchApi timed out", t);
-            }
-            return null;
-        } catch (Throwable t) {
-            if (t instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            return null;
-        }
-    }
-
-    private static double[] executeTwcSearchForCoords(
-            ClassLoader cl, String cityName, String stateName, AtomicBoolean cancelled)
-            throws Exception {
-        Class<?> searchApiCls = XposedHelpers.findClass(TWC_SEARCH_API_CLASS, cl);
-        Object searchApi = XposedHelpers.getStaticObjectField(searchApiCls, "INSTANCE");
-
-        String query = (!stateName.isEmpty() && !stateName.equals(cityName))
-                ? (cityName + " " + stateName)
-                : cityName;
-        List<?> results = runTwcSearch(cl, searchApi, query, cancelled);
-        if ((results == null || results.isEmpty())
-                && !cancelled.get()
-                && !query.equals(cityName)) {
-            results = runTwcSearch(cl, searchApi, cityName, cancelled);
-        }
-        if (results == null || results.isEmpty()) {
-            return null;
-        }
-
-        Object best = null;
-        if (!stateName.isEmpty()) {
-            for (Object item : results) {
-                if (item == null) {
-                    continue;
-                }
-                String ds = safeTrimString(
-                        XposedHelpers.callMethod(item, "getDisplayStateName"));
-                String os = safeTrimString(
-                        XposedHelpers.callMethod(item, "getOriginalStateName"));
-                if ((!ds.isEmpty() && (ds.contains(stateName) || stateName.contains(ds)))
-                        || (!os.isEmpty() && (os.contains(stateName) || stateName.contains(os)))) {
-                    best = item;
-                    break;
-                }
-            }
-        }
-        if (best == null) {
-            best = results.get(0);
-        }
-        if (best == null) {
-            return null;
-        }
-
-        double lat = parseDoubleOrNaN(XposedHelpers.callMethod(best, "getLatitude"));
-        double lon = parseDoubleOrNaN(XposedHelpers.callMethod(best, "getLongitude"));
-        if (Double.isNaN(lat) || Double.isNaN(lon) || (lat == 0.0 && lon == 0.0)) {
-            return null;
-        }
-        return new double[]{lat, lon};
-    }
-
-    private static List<?> runTwcSearch(
-            ClassLoader cl, Object searchApi, String query, AtomicBoolean cancelled)
-            throws Exception {
-        if (cancelled.get()) {
-            return null;
-        }
-        Object flow = XposedHelpers.callMethod(searchApi, "getSearch", query);
-        if (flow == null || cancelled.get()) {
-            return null;
-        }
-        Object result = collectFlowFirst(cl, flow, SEARCH_TIMEOUT_SEC, cancelled);
-        return result instanceof List ? (List<?>) result : null;
-    }
-
-    private static String safeTrimString(Object obj) {
-        return obj instanceof String ? ((String) obj).trim() : "";
-    }
-
-    private static boolean isNonEmptyString(Object value) {
-        return value instanceof String && !((String) value).trim().isEmpty();
-    }
-
     private static double[] extractLatLon(Object weather) {
         try {
             Object location = XposedHelpers.callMethod(weather, "getLocation");
@@ -1135,6 +744,10 @@ final class WeatherHybridHelper {
         }
     }
 
+    private static boolean isNonEmptyString(Object value) {
+        return value instanceof String && !((String) value).trim().isEmpty();
+    }
+
     private static Method findFlowCollectMethod(Class<?> flowCls) {
         for (Method m : flowCls.getMethods()) {
             if ("collect".equals(m.getName()) && m.getParameterCount() == 2) {
@@ -1149,7 +762,12 @@ final class WeatherHybridHelper {
 
     private static Method findConvertInvokeMethod(Class<?> converterCls) {
         for (Method m : converterCls.getMethods()) {
-            if (m.getName().startsWith("invoke") && m.getParameterCount() == 3) {
+            if (m.isSynthetic() || m.isBridge()) {
+                continue;
+            }
+            if (m.getName().startsWith("invoke")
+                    && m.getParameterCount() == 3
+                    && m.getParameterTypes()[2].isInterface()) {
                 return m;
             }
         }
@@ -1190,6 +808,7 @@ final class WeatherHybridHelper {
             Class<?> contIface,
             Object emptyCtxProxy,
             CompletableFuture<Object> future,
+            AtomicReference<Object> failureRef,
             boolean completeNullIfPending) {
         InvocationHandler handler = (proxy, method, args) -> {
             String name = method.getName();
@@ -1199,12 +818,12 @@ final class WeatherHybridHelper {
             if ("resumeWith".equals(name)) {
                 Object result = (args != null && args.length >= 1) ? args[0] : null;
                 if (isKotlinFailure(result)) {
+                    failureRef.set(result);
                     Throwable ex = extractKotlinFailureException(result);
-                    if (future.isDone()) {
-                        return null;
+                    if (!future.isDone()) {
+                        future.completeExceptionally(
+                                ex != null ? ex : new RuntimeException("TWC coroutine failed"));
                     }
-                    future.completeExceptionally(
-                            ex != null ? ex : new RuntimeException("Kotlin coroutine failed"));
                 } else if (completeNullIfPending) {
                     if (!future.isDone()) {
                         future.complete(null);
@@ -1217,6 +836,32 @@ final class WeatherHybridHelper {
             return handleObjectMethod(proxy, name, args);
         };
         return Proxy.newProxyInstance(cl, new Class<?>[]{contIface}, handler);
+    }
+
+    private static Object invokeDelegated(Method method, Object target, Object[] args)
+            throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getTargetException() != null ? e.getTargetException() : e;
+        }
+    }
+
+    private static Throwable unwrapTarget(Throwable t) {
+        if (t instanceof InvocationTargetException) {
+            Throwable target = ((InvocationTargetException) t).getTargetException();
+            if (target != null) {
+                return target;
+            }
+        }
+        return t;
+    }
+
+    private static boolean isCoroutineSuspended(Object ret) {
+        if (ret instanceof Enum) {
+            return "COROUTINE_SUSPENDED".equals(((Enum<?>) ret).name());
+        }
+        return "COROUTINE_SUSPENDED".equals(String.valueOf(ret));
     }
 
     private static boolean isKotlinFailure(Object result) {
