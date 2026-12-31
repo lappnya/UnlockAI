@@ -36,6 +36,9 @@ public final class NiceGalleryCloudCoreHook {
             Uri.parse("content://com.lapp.unlockai.config/nicegallery");
     private static final String CONFIG_METHOD_GET = "get_nicegallery_config";
     private static final String KEY_COUNTRY_ISO = "nicegallery_country_iso";
+    private static final String KEY_GLOBAL_STYLES = "nicegallery_global_styles";
+    private static final String KEY_REMOVE_VISIBLE_WATERMARK =
+            "nicegallery_remove_visible_watermark";
 
     private static final String CLASS_SEM_SYS_PROPS = "android.os.SemSystemProperties";
     private static final String PROP_COUNTRY_ISO = "ro.csc.countryiso_code";
@@ -59,6 +62,8 @@ public final class NiceGalleryCloudCoreHook {
 
     private static volatile String sChosenRegion = null;
     private static volatile Boolean sGlobalStyles = null;
+    private static volatile Boolean sConfigGlobalStyles = null;
+    private static volatile boolean sRemoveVisibleWatermark = false;
     private static volatile String sRegion = STOCK_REGION;
     private static volatile long sSyncedAtMs = 0L;
     private static volatile Context sContext = null;
@@ -430,6 +435,24 @@ public final class NiceGalleryCloudCoreHook {
                             return;
                         }
                         Context ctx = ((ContentProvider) param.thisObject).getContext();
+                        if (NiceGalleryLink.PATH_SKETCHBOOK_QUERY.equals(message)) {
+                            if (ctx == null) {
+                                HookEntry.logI(
+                                        "NiceGalleryCloudCoreHook: provider context null for "
+                                                + message);
+                                return;
+                            }
+                            syncFreshBlocking(ctx);
+                            boolean globalStyles =
+                                    sConfigGlobalStyles != null
+                                            ? sConfigGlobalStyles
+                                            : usesGlobalStyles(ctx);
+                            rememberStyles(ctx, globalStyles);
+                            param.setResult(
+                                    NiceGalleryLink.encodeSketchbookState(
+                                            globalStyles, sRemoveVisibleWatermark));
+                            return;
+                        }
                         if (NiceGalleryLink.PATH_GLOBAL.equals(message)
                                 || NiceGalleryLink.PATH_STOCK.equals(message)) {
                             if (ctx == null) {
@@ -494,7 +517,22 @@ public final class NiceGalleryCloudCoreHook {
         if (!isStale()) {
             return;
         }
-        Future<?> sync = SYNC_EXECUTOR.submit(() -> syncBlocking(ctx));
+        Future<?> sync = SYNC_EXECUTOR.submit(() -> syncBlocking(ctx, false));
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return;
+        }
+        try {
+            sync.get(SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            HookEntry.logI("NiceGalleryCloudCoreHook: UnlockAI did not answer in time");
+        }
+    }
+
+    /** Forces a fresh config read from UnlockAI (used by the SketchBook bridge query). */
+    private static void syncFreshBlocking(Context ctx) {
+        Future<?> sync = SYNC_EXECUTOR.submit(() -> syncBlocking(ctx, true));
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return;
         }
@@ -512,8 +550,8 @@ public final class NiceGalleryCloudCoreHook {
         return syncedAt == 0L || SystemClock.elapsedRealtime() - syncedAt >= SYNC_TTL_MS;
     }
 
-    private static void syncBlocking(Context ctx) {
-        if (!isStale()) {
+    private static void syncBlocking(Context ctx, boolean force) {
+        if (!force && !isStale()) {
             return;
         }
         try {
@@ -530,6 +568,10 @@ public final class NiceGalleryCloudCoreHook {
                 HookEntry.logI("NiceGalleryCloudCoreHook: chosen region " + region);
             }
             sChosenRegion = region;
+            if (config.containsKey(KEY_GLOBAL_STYLES)) {
+                sConfigGlobalStyles = config.getBoolean(KEY_GLOBAL_STYLES, false);
+            }
+            sRemoveVisibleWatermark = config.getBoolean(KEY_REMOVE_VISIBLE_WATERMARK, false);
         } catch (Throwable t) {
             HookEntry.logE("NiceGalleryCloudCoreHook: config sync failed", t);
         } finally {

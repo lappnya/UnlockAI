@@ -372,7 +372,8 @@ class NotiSumConfigProvider : ContentProvider() {
         private const val PACKAGE_CLOUD_CORE = "com.samsung.android.visual.cloudcore"
         private val NICEGALLERY_ALLOWED_PACKAGES = setOf(
             "com.sec.android.mimage.photoretouching",
-            PACKAGE_CLOUD_CORE
+            PACKAGE_CLOUD_CORE,
+            "com.samsung.android.app.sketchbook"
         )
     }
 }

@@ -21,7 +21,9 @@ public final class NiceGalleryLink {
     static final String ANSWER = "vnd.unlockai/active";
     static final String PATH_GLOBAL = "unlockai_styles_global";
     static final String PATH_STOCK = "unlockai_styles_stock";
+    static final String PATH_SKETCHBOOK_QUERY = "unlockai_sketchbook_query";
     private static final String PATH_PING = "unlockai_ping";
+    private static final String SKETCHBOOK_PREFIX = "vnd.unlockai/sb-";
     private static final String CLOUD_CORE_AUTHORITY =
             "com.samsung.android.visual.cloudcore.feature";
     private static final String EDITOR_AUTHORITY =
@@ -48,10 +50,34 @@ public final class NiceGalleryLink {
         return ask(ctx, CLOUD_CORE_AUTHORITY, globalStyles ? PATH_GLOBAL : PATH_STOCK);
     }
 
+    static String encodeSketchbookState(boolean globalStyles, boolean removeVisibleWatermark) {
+        return SKETCHBOOK_PREFIX
+                + "g" + (globalStyles ? "1" : "0")
+                + "-w" + (removeVisibleWatermark ? "1" : "0");
+    }
+
+    /**
+     * Queries Visual Cloud Core (which holds QUERY_ALL_PACKAGES and can read UnlockAI's provider)
+     * for the live NiceGallery switches and simultaneous scope confirmation.
+     * Returns "vnd.unlockai/sb-g{0|1}-w{0|1}" when Visual Cloud Core runs this module, or null.
+     */
+    static String querySketchbookState(Context ctx) {
+        try {
+            Uri uri = Uri.parse("content://" + CLOUD_CORE_AUTHORITY + "/" + PATH_SKETCHBOOK_QUERY);
+            String type = ctx.getContentResolver().getType(uri);
+            return type != null && type.startsWith(SKETCHBOOK_PREFIX) ? type : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** The path of a message, or null for any other URI. */
     static String messageOf(Object uri) {
         String path = uri instanceof Uri ? ((Uri) uri).getLastPathSegment() : null;
-        return PATH_GLOBAL.equals(path) || PATH_STOCK.equals(path) || PATH_PING.equals(path)
+        return PATH_GLOBAL.equals(path)
+                        || PATH_STOCK.equals(path)
+                        || PATH_PING.equals(path)
+                        || PATH_SKETCHBOOK_QUERY.equals(path)
                 ? path
                 : null;
     }

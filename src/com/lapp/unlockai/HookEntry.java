@@ -100,6 +100,11 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     logI("handleLoadPackage: cloudcore (process=" + lpparam.processName + ")");
                     NiceGalleryCloudCoreHook.init(lpparam);
                 }
+            } else if ("com.samsung.android.app.sketchbook".equals(pkg)) {
+                if (pkg.equals(lpparam.processName)) {
+                    logI("handleLoadPackage: sketchbook (process=" + lpparam.processName + ")");
+                    SketchbookHook.init(lpparam);
+                }
             }
         } catch (Throwable t) {
             logE("handleLoadPackage failed for " + pkg, t);

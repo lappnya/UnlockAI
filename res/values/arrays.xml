@@ -12,5 +12,6 @@
         <item>com.samsung.android.wallpaper.live</item>
         <item>com.sec.android.mimage.photoretouching</item>
         <item>com.samsung.android.visual.cloudcore</item>
+        <item>com.samsung.android.app.sketchbook</item>
     </string-array>
 </resources>
