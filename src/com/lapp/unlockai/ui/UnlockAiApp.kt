@@ -7,5 +7,6 @@ class UnlockAiApp : Application() {
     override fun onCreate() {
         super.onCreate()
         UnlockAiPrefs.applyThemeMode(this)
+        UnlockAiPrefs.syncGoodNudgePublicPrefs(this)
     }
 }

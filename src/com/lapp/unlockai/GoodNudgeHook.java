@@ -1,36 +1,27 @@
 package com.lapp.unlockai;
 
-import android.app.Application;
-import android.content.Context;
-import android.database.ContentObserver;
-import android.net.Uri;
+import android.content.ComponentName;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.Process;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.util.Properties;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * GoodNudge hook for Samsung Smart Suggestions (Now Nudge).
- * Syncs master switch and sub-switches from UnlockAI's isolated ContentProvider
- * endpoint (content://com.lapp.unlockai.config/goodnudge).
+ * Reads the 3 non-sensitive GoodNudge booleans via LSPosed native XSharedPreferences
+ * (goodnudge_prefs) to bypass Android's allow-association restriction on SmartSuggestions.
  * - Unlocks Rune.getSUPPORT_AUTOFILL_NUDGE() in the main process when enabled.
- * - Lazily initializes AutofillNudgeManager.assistDataCollector on demand if the
- *   switch is turned on after service startup.
+ * - Lazily initializes AutofillNudgeManager.assistDataCollector on demand if enabled later.
  * - Restores visibility of recall_personal_data in NudgeRecallSettingsFragment.
+ * - Enables domestic IM chat capture (QQ) across the 3-layer ContentCapture/Parser/Reply funnel.
  * Does not alter Rune.isChineseModel().
  */
 public final class GoodNudgeHook {
@@ -44,34 +35,39 @@ public final class GoodNudgeHook {
             "com.samsung.android.smartsuggestions.nudgesettings.recall.NudgeRecallSettingsFragment";
     private static final String KEY_RECALL_PERSONAL_DATA = "recall_personal_data";
 
-    private static final Uri CONFIG_URI =
-            Uri.parse("content://com.lapp.unlockai.config/goodnudge");
-    private static final String CONFIG_METHOD_GET = "get_goodnudge_config";
+    private static final String PKG_QQ = GoodNudgeChatParser.PKG_QQ;
+    private static final String CCS_BASE_CLASS =
+            "android.service.contentcapture.ContentCaptureService";
+    private static final String POLICYLIST_CLASS =
+            "com.samsung.android.smartsuggestions.service.policy.Policylist";
+    private static final String SCREEN_CONTENT_MANAGER_CLASS =
+            "com.samsung.android.smartsuggestions.service.deepscreencapture.screenunderstanding.ScreenContentManager";
+    private static final String LIVE_TRANSLATION_PARSER_CLASS =
+            "com.samsung.android.smartsuggestions.service.deepscreencapture.screenunderstanding.LiveTranslationParser";
+
+    private static final String MODULE_PACKAGE = "com.lapp.unlockai";
+    private static final String PUBLIC_PREFS_NAME = "goodnudge_prefs";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill";
     private static final String KEY_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data";
+    private static final long RELOAD_MIN_INTERVAL_MS = 1_000L;
 
-    private static final String CONFIG_CACHE_FILE = "unlockai_goodnudge_config.properties";
-    private static final long INIT_SYNC_TIMEOUT_MS = 250L;
-    private static final long CONFIG_TTL_MS = 300_000L;
-    private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
-
-    private static final ExecutorService CONFIG_EXECUTOR = Executors.newSingleThreadExecutor();
-    private static final Object REFRESH_LOCK = new Object();
-    private static final Object CACHE_IO_LOCK = new Object();
+    private static final Object CONFIG_LOCK = new Object();
     private static final AtomicBoolean LOGGED_AUTOFILL_UNLOCK = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_RECALL_DATA_VISIBLE = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_LAZY_INIT = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_QQ_CCS_ALLOW = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_QQ_SPEC_ALLOW = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_QQ_REPLY_ALLOW = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_CONFIG_MISSING = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
 
-    private static volatile Context sAppContext;
+    private static volatile XSharedPreferences sXPrefs;
     private static volatile boolean sGoodNudgeEnabled = false;
     private static volatile boolean sUnlockAutofill = true;
     private static volatile boolean sRestorePersonalData = true;
     private static volatile boolean sConfigLoaded = false;
-    private static volatile boolean sObserverRegistered = false;
-    private static volatile long sLastRefreshElapsedMs = 0L;
-    private static volatile long sLastAttemptElapsedMs = 0L;
+    private static volatile long sLastReloadCheckMs = 0L;
 
     private GoodNudgeHook() {
     }
@@ -81,31 +77,16 @@ public final class GoodNudgeHook {
             return;
         }
         if (TARGET_PACKAGE.equals(lpparam.processName)) {
-            hookApplicationLifecycle();
+            refreshConfigIfNeeded(true);
             hookAutofillNudge(lpparam);
             hookAutofillLazyInit(lpparam);
             hookRecallPersonalDataEntry(lpparam);
+            hookDomesticChatContentCaptureAllowlist(lpparam);
+            hookDomesticChatSessionSupport(lpparam);
+            hookDomesticChatParser(lpparam);
+            hookDomesticChatReplyAllowlist(lpparam);
         } else if (MONETA_PROCESS.equals(lpparam.processName)) {
             // Reserved for optional :moneta personal data management experiments.
-        }
-    }
-
-    private static void hookApplicationLifecycle() {
-        try {
-            XposedHelpers.findAndHookMethod(
-                    Application.class,
-                    "onCreate",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            Object target = param.thisObject;
-                            if (target instanceof Application) {
-                                ensureInitialized((Application) target);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            HookEntry.logE("GoodNudgeHook: hook Application.onCreate failed", t);
         }
     }
 
@@ -121,7 +102,7 @@ public final class GoodNudgeHook {
                             if (Boolean.TRUE.equals(param.getResult())) {
                                 return;
                             }
-                            if (!shouldUnlockAutofill(null)) {
+                            if (!shouldUnlockAutofill()) {
                                 return;
                             }
                             if (param.thisObject == null) {
@@ -163,7 +144,7 @@ public final class GoodNudgeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (param.thisObject == null || !shouldUnlockAutofill(null)) {
+                            if (param.thisObject == null || !shouldUnlockAutofill()) {
                                 return;
                             }
                             try {
@@ -199,7 +180,7 @@ public final class GoodNudgeHook {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.thisObject == null || !shouldRestorePersonalData(null)) {
+                            if (param.thisObject == null || !shouldRestorePersonalData()) {
                                 return;
                             }
                             try {
@@ -229,229 +210,229 @@ public final class GoodNudgeHook {
         }
     }
 
-    private static void ensureInitialized(Context ctx) {
-        Context appCtx = ctx.getApplicationContext();
-        if (appCtx == null) {
-            appCtx = ctx;
-        }
-        sAppContext = appCtx;
-        boolean loadedFromCache = loadLocalCache(appCtx);
-        registerConfigObserverOnce(appCtx);
-        final Context refreshCtx = appCtx;
-        Future<?> initFuture = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, true));
-        if (!loadedFromCache && !sConfigLoaded) {
-            try {
-                initFuture.get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            } catch (Throwable ignored) {
-            }
+    private static void hookDomesticChatContentCaptureAllowlist(
+            XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    CCS_BASE_CLASS,
+                    lpparam.classLoader,
+                    "setContentCaptureWhitelist",
+                    Set.class,
+                    Set.class,
+                    new XC_MethodHook() {
+                        @Override
+                        @SuppressWarnings("unchecked")
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableDomesticChat()) {
+                                return;
+                            }
+                            try {
+                                Set<String> orig = (param.args != null && param.args.length > 0
+                                        && param.args[0] instanceof Set)
+                                        ? (Set<String>) param.args[0]
+                                        : null;
+                                Set<String> merged = orig != null
+                                        ? new HashSet<>(orig)
+                                        : new HashSet<>();
+                                if (merged.add(PKG_QQ)) {
+                                    param.args[0] = merged;
+                                    if (LOGGED_QQ_CCS_ALLOW.compareAndSet(false, true)) {
+                                        HookEntry.logI(
+                                                "GoodNudgeHook: added QQ to ContentCapture whitelist (size="
+                                                        + merged.size()
+                                                        + ")");
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                HookEntry.logE(
+                                        "GoodNudgeHook: inject ContentCapture whitelist failed", t);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("GoodNudgeHook: hook setContentCaptureWhitelist failed", t);
         }
     }
 
-    private static void registerConfigObserverOnce(Context ctx) {
-        if (sObserverRegistered) {
-            return;
-        }
-        synchronized (REFRESH_LOCK) {
-            if (sObserverRegistered) {
+    private static void hookDomesticChatSessionSupport(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> scmCls = XposedHelpers.findClassIfExists(
+                    SCREEN_CONTENT_MANAGER_CLASS, lpparam.classLoader);
+            if (scmCls == null) {
+                HookEntry.logE("GoodNudgeHook: ScreenContentManager class not found", null);
                 return;
             }
-            try {
-                ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
-                    @Override
-                    public void onChange(boolean selfChange) {
-                        CONFIG_EXECUTOR.execute(() -> refreshConfigSync(ctx, true));
-                    }
-                };
-                ctx.getContentResolver().registerContentObserver(CONFIG_URI, true, observer);
-                sObserverRegistered = true;
-            } catch (Throwable t) {
-                HookEntry.logE("GoodNudgeHook: registerConfigObserver failed", t);
-            }
+            XposedBridge.hookAllMethods(
+                    scmCls,
+                    "loadJsonAndInitAppViewIDEntry",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args == null
+                                    || param.args.length < 2
+                                    || !(param.args[1] instanceof ComponentName)) {
+                                return;
+                            }
+                            ComponentName cn = (ComponentName) param.args[1];
+                            if (PKG_QQ.equals(cn.getPackageName())
+                                    && shouldEnableDomesticChat()) {
+                                param.setResult(Boolean.TRUE);
+                                if (LOGGED_QQ_SPEC_ALLOW.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "GoodNudgeHook: enabled QQ chat session parsing");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("GoodNudgeHook: hook loadJsonAndInitAppViewIDEntry failed", t);
         }
     }
 
-    private static boolean shouldUnlockAutofill(Context hintCtx) {
-        ensureConfigFresh(hintCtx);
+    private static void hookDomesticChatParser(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> parserCls = XposedHelpers.findClassIfExists(
+                    LIVE_TRANSLATION_PARSER_CLASS, lpparam.classLoader);
+            if (parserCls == null) {
+                HookEntry.logE("GoodNudgeHook: LiveTranslationParser class not found", null);
+                return;
+            }
+            XposedBridge.hookAllMethods(
+                    parserCls,
+                    "parseConversation",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args == null
+                                    || param.args.length < 3
+                                    || !PKG_QQ.equals(param.args[2])
+                                    || !(param.args[0] instanceof List)) {
+                                return;
+                            }
+                            if (!shouldEnableDomesticChat()) {
+                                return;
+                            }
+                            Object parsed = GoodNudgeChatParser.parseQqConversation(
+                                    param.thisObject,
+                                    (List<?>) param.args[0],
+                                    lpparam.classLoader);
+                            if (parsed != null) {
+                                param.setResult(parsed);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("GoodNudgeHook: hook parseConversation failed", t);
+        }
+    }
+
+    private static void hookDomesticChatReplyAllowlist(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    POLICYLIST_CLASS,
+                    lpparam.classLoader,
+                    "getSuggestedReplyPackageAllowlist",
+                    new XC_MethodHook() {
+                        @Override
+                        @SuppressWarnings("unchecked")
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!shouldEnableDomesticChat()) {
+                                return;
+                            }
+                            Object res = param.getResult();
+                            if (!(res instanceof List)) {
+                                return;
+                            }
+                            List<String> list = (List<String>) res;
+                            if (list.contains(PKG_QQ)) {
+                                return;
+                            }
+                            try {
+                                list.add(PKG_QQ);
+                            } catch (UnsupportedOperationException e) {
+                                List<String> copy = new ArrayList<>(list);
+                                copy.add(PKG_QQ);
+                                param.setResult(copy);
+                            }
+                            if (LOGGED_QQ_REPLY_ALLOW.compareAndSet(false, true)) {
+                                HookEntry.logI(
+                                        "GoodNudgeHook: added QQ to SuggestedReply allowlist");
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "GoodNudgeHook: hook getSuggestedReplyPackageAllowlist failed", t);
+        }
+    }
+
+    private static boolean shouldEnableDomesticChat() {
+        refreshConfigIfNeeded(false);
+        return sConfigLoaded && sGoodNudgeEnabled;
+    }
+
+    private static boolean shouldUnlockAutofill() {
+        refreshConfigIfNeeded(false);
         return sConfigLoaded && sGoodNudgeEnabled && sUnlockAutofill;
     }
 
-    private static boolean shouldRestorePersonalData(Context hintCtx) {
-        ensureConfigFresh(hintCtx);
+    private static boolean shouldRestorePersonalData() {
+        refreshConfigIfNeeded(false);
         return sConfigLoaded && sGoodNudgeEnabled && sRestorePersonalData;
     }
 
-    private static void ensureConfigFresh(Context hintCtx) {
-        Context ctx = resolveAppContext(hintCtx);
-        if (ctx == null) {
+    private static void refreshConfigIfNeeded(boolean force) {
+        long now = SystemClock.elapsedRealtime();
+        if (!force && sConfigLoaded && (now - sLastReloadCheckMs) < RELOAD_MIN_INTERVAL_MS) {
             return;
         }
-        long now = SystemClock.elapsedRealtime();
-        if (!sConfigLoaded) {
-            boolean retryReady = sLastAttemptElapsedMs == 0L
-                    || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
-            if (retryReady) {
-                if (Looper.myLooper() == Looper.getMainLooper()) {
-                    final Context refreshCtx = ctx;
-                    try {
-                        CONFIG_EXECUTOR.submit(() -> refreshConfigSync(refreshCtx, false))
-                                .get(INIT_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    } catch (Throwable ignored) {
-                    }
-                } else {
-                    refreshConfigSync(ctx, false);
-                }
-            }
-            return;
-        }
-        boolean ttlExpired = sLastRefreshElapsedMs == 0L
-                || now - sLastRefreshElapsedMs >= CONFIG_TTL_MS;
-        boolean retryReady = sLastAttemptElapsedMs == 0L
-                || now - sLastAttemptElapsedMs >= CONFIG_RETRY_BACKOFF_MS;
-        if (ttlExpired && retryReady) {
-            sLastAttemptElapsedMs = now;
-            final Context refreshCtx = ctx;
-            CONFIG_EXECUTOR.execute(() -> refreshConfigSync(refreshCtx, false));
-        }
-    }
-
-    private static Context resolveAppContext(Context hintCtx) {
-        Context cached = sAppContext;
-        if (cached != null) {
-            return cached;
-        }
-        if (hintCtx != null) {
-            ensureInitialized(hintCtx);
-            return sAppContext;
-        }
-        try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object app = XposedHelpers.callStaticMethod(atCls, "currentApplication");
-            if (app instanceof Application) {
-                ensureInitialized((Application) app);
-                return sAppContext;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
-    private static void refreshConfigSync(Context ctx, boolean force) {
-        long now = SystemClock.elapsedRealtime();
-        if (!force) {
-            if (sConfigLoaded
-                    && sLastRefreshElapsedMs != 0L
-                    && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                return;
-            }
-            if (!sConfigLoaded
-                    && sLastAttemptElapsedMs != 0L
-                    && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                return;
-            }
-        }
-        boolean shouldSaveCache = false;
-        synchronized (REFRESH_LOCK) {
+        synchronized (CONFIG_LOCK) {
             now = SystemClock.elapsedRealtime();
-            if (!force) {
-                if (sConfigLoaded
-                        && sLastRefreshElapsedMs != 0L
-                        && now - sLastRefreshElapsedMs < CONFIG_TTL_MS) {
-                    return;
-                }
-                if (!sConfigLoaded
-                        && sLastAttemptElapsedMs != 0L
-                        && now - sLastAttemptElapsedMs < CONFIG_RETRY_BACKOFF_MS) {
-                    return;
-                }
+            if (!force && sConfigLoaded && (now - sLastReloadCheckMs) < RELOAD_MIN_INTERVAL_MS) {
+                return;
             }
-            sLastAttemptElapsedMs = now;
+            sLastReloadCheckMs = now;
             try {
-                Bundle res = ctx.getContentResolver().call(
-                        CONFIG_URI,
-                        CONFIG_METHOD_GET,
-                        null,
-                        null);
-                if (res == null) {
-                    return;
+                XSharedPreferences prefs = sXPrefs;
+                if (prefs == null) {
+                    prefs = new XSharedPreferences(MODULE_PACKAGE, PUBLIC_PREFS_NAME);
+                    sXPrefs = prefs;
                 }
-                boolean nextEnabled = res.getBoolean(KEY_ENABLED, false);
-                boolean nextAutofill = res.getBoolean(KEY_UNLOCK_AUTOFILL, true);
-                boolean nextRestoreData = res.getBoolean(KEY_RESTORE_PERSONAL_DATA, true);
-                shouldSaveCache = !sConfigLoaded
-                        || sGoodNudgeEnabled != nextEnabled
-                        || sUnlockAutofill != nextAutofill
-                        || sRestorePersonalData != nextRestoreData;
-                sGoodNudgeEnabled = nextEnabled;
-                sUnlockAutofill = nextAutofill;
-                sRestorePersonalData = nextRestoreData;
-                sConfigLoaded = true;
-                sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
-                LOGGED_CONFIG_ERROR.set(false);
+                if (!sConfigLoaded || prefs.hasFileChanged()) {
+                    prefs.reload();
+                }
+                if (prefs.contains(KEY_ENABLED)) {
+                    boolean nextEnabled = prefs.getBoolean(KEY_ENABLED, false);
+                    boolean nextAutofill = prefs.getBoolean(KEY_UNLOCK_AUTOFILL, true);
+                    boolean nextRestore = prefs.getBoolean(KEY_RESTORE_PERSONAL_DATA, true);
+                    boolean changed = !sConfigLoaded
+                            || nextEnabled != sGoodNudgeEnabled
+                            || nextAutofill != sUnlockAutofill
+                            || nextRestore != sRestorePersonalData;
+                    sGoodNudgeEnabled = nextEnabled;
+                    sUnlockAutofill = nextAutofill;
+                    sRestorePersonalData = nextRestore;
+                    sConfigLoaded = true;
+                    LOGGED_CONFIG_MISSING.set(false);
+                    LOGGED_CONFIG_ERROR.set(false);
+                    if (changed) {
+                        HookEntry.logI(
+                                "GoodNudgeHook: config loaded via XSharedPreferences (enabled="
+                                        + nextEnabled
+                                        + ", autofill="
+                                        + nextAutofill
+                                        + ", restoreData="
+                                        + nextRestore
+                                        + ")");
+                    }
+                } else if (LOGGED_CONFIG_MISSING.compareAndSet(false, true)) {
+                    HookEntry.logI(
+                            "GoodNudgeHook: goodnudge_prefs not ready yet (open UnlockAI once to sync)");
+                }
             } catch (Throwable t) {
                 if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
-                    HookEntry.logE("GoodNudgeHook: refreshConfigSync failed", t);
+                    HookEntry.logE("GoodNudgeHook: XSharedPreferences read failed", t);
                 }
-            }
-        }
-        if (shouldSaveCache) {
-            saveLocalCache(ctx);
-        }
-    }
-
-    private static boolean loadLocalCache(Context ctx) {
-        if (ctx == null) {
-            return false;
-        }
-        synchronized (CACHE_IO_LOCK) {
-            File cacheFile = new File(ctx.getCacheDir(), CONFIG_CACHE_FILE);
-            if (!cacheFile.isFile()) {
-                return false;
-            }
-            Properties props = new Properties();
-            try (FileInputStream fis = new FileInputStream(cacheFile)) {
-                props.load(fis);
-                String enabledVal = props.getProperty(KEY_ENABLED);
-                if (enabledVal == null) {
-                    return false;
-                }
-                sGoodNudgeEnabled = Boolean.parseBoolean(enabledVal);
-                String autofillVal = props.getProperty(KEY_UNLOCK_AUTOFILL);
-                sUnlockAutofill = autofillVal == null || Boolean.parseBoolean(autofillVal);
-                String restoreVal = props.getProperty(KEY_RESTORE_PERSONAL_DATA);
-                sRestorePersonalData = restoreVal == null || Boolean.parseBoolean(restoreVal);
-                sConfigLoaded = true;
-                return true;
-            } catch (Throwable t) {
-                HookEntry.logE("GoodNudgeHook: loadLocalCache failed", t);
-                return false;
-            }
-        }
-    }
-
-    private static void saveLocalCache(Context ctx) {
-        if (ctx == null) {
-            return;
-        }
-        synchronized (CACHE_IO_LOCK) {
-            File cacheDir = ctx.getCacheDir();
-            if (cacheDir == null) {
-                return;
-            }
-            File cacheFile = new File(cacheDir, CONFIG_CACHE_FILE);
-            File tmp = new File(cacheDir, CONFIG_CACHE_FILE + ".tmp." + Process.myPid());
-            Properties props = new Properties();
-            props.setProperty(KEY_ENABLED, String.valueOf(sGoodNudgeEnabled));
-            props.setProperty(KEY_UNLOCK_AUTOFILL, String.valueOf(sUnlockAutofill));
-            props.setProperty(KEY_RESTORE_PERSONAL_DATA, String.valueOf(sRestorePersonalData));
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                props.store(fos, "UnlockAI GoodNudge config cache");
-            } catch (Throwable t) {
-                tmp.delete();
-                HookEntry.logE("GoodNudgeHook: saveLocalCache failed", t);
-                return;
-            }
-            if (!tmp.renameTo(cacheFile)) {
-                tmp.delete();
             }
         }
     }

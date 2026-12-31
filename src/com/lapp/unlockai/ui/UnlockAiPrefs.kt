@@ -255,6 +255,7 @@ class NiceGalleryConnectionRecord(val server: String, val time: Long, val detail
 object UnlockAiPrefs {
 
     private const val PREFS_NAME = "unlockai_prefs"
+    private const val GOODNUDGE_PUBLIC_PREFS = "goodnudge_prefs"
     private const val LEGACY_PLAYGROUND_PREFS = "notisum_playground_prefs"
     private const val LEGACY_KEY_PROMPT = "prompt_template"
     private const val LEGACY_KEY_ADAPTER = "adapter"
@@ -1024,7 +1025,30 @@ object UnlockAiPrefs {
         }
     }
 
+    @Suppress("DEPRECATION")
+    fun syncGoodNudgePublicPrefs(context: Context) {
+        try {
+            val appCtx = context.applicationContext
+            val publicPrefs =
+                appCtx.getSharedPreferences(GOODNUDGE_PUBLIC_PREFS, Context.MODE_WORLD_READABLE)
+            publicPrefs.edit()
+                .putBoolean(NotiSumConfigProvider.KEY_ENABLED, isGoodNudgeEnabled(appCtx))
+                .putBoolean(
+                    NotiSumConfigProvider.KEY_GOODNUDGE_UNLOCK_AUTOFILL,
+                    isGoodNudgeUnlockAutofillEnabled(appCtx)
+                )
+                .putBoolean(
+                    NotiSumConfigProvider.KEY_GOODNUDGE_RESTORE_PERSONAL_DATA,
+                    isGoodNudgeRestorePersonalDataEnabled(appCtx)
+                )
+                .apply()
+        } catch (t: Throwable) {
+            Log.w(TAG_API_CIPHER, "syncGoodNudgePublicPrefs skipped: ${t.javaClass.simpleName}")
+        }
+    }
+
     private fun notifyGoodNudgeConfigChanged(context: Context) {
+        syncGoodNudgePublicPrefs(context)
         try {
             context.applicationContext.contentResolver.notifyChange(
                 NotiSumConfigProvider.GOODNUDGE_CONFIG_URI,
