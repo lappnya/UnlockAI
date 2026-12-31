@@ -46,8 +46,8 @@ object ModuleRegistry {
         UnlockModule(
             id = ModuleId.ASKAI,
             title = "BrowseAhead",
-            subtitle = "三星浏览器 Ask AI",
-            shortSummary = "浏览器 Ask AI",
+            subtitle = "三星浏览器美版特性",
+            shortSummary = "美版浏览器特性",
             badgeText = "已就绪",
             isCompleted = true,
             iconRes = R.drawable.ic_circle_askai

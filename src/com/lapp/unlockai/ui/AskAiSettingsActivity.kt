@@ -39,7 +39,7 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
 
         bypassCountryPref = SwitchPreferenceCompat(ctx).apply {
             key = "askai_bypass_country"
-            title = "屏蔽大陆地区限制"
+            title = "美版浏览器特性"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceChangeListener { _, newValue ->
@@ -65,6 +65,18 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(openBrowserPref)
+
+        screen.addPreference(Preference(ctx).apply {
+            key = "askai_app_info"
+            title = "管理应用信息"
+            summary = "切换“美版浏览器特性”后，在这里强制停止三星浏览器"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceClickListener {
+                ctx.openAppDetails(PKG_SAMSUNG_BROWSER)
+                true
+            }
+        })
 
         screen.addPreference(InsetPreferenceCategory(ctx))
 
@@ -97,14 +109,14 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
 
         bypassCountryPref.isChecked = bypassCountry
         bypassCountryPref.summary = if (bypassCountry) {
-            "在浏览器中跳过大陆地区排除名单判定"
+            "启用 AI 搜索、自定义搜索引擎和广告拦截"
         } else {
-            "仅使用你在三星浏览器调试菜单中自行切换的国家设置"
+            "保留国行浏览器的功能"
         }
 
         val installedVersion = resolveSamsungBrowserVersion(ctx)
         openBrowserPref.summary = if (installedVersion != null) {
-            "已检测到三星浏览器 v$installedVersion · 点击前往，进入「设置 → 浏览助手」开启 Ask AI"
+            "已检测到三星浏览器 v$installedVersion · 点击前往，进入「设置 → 浏览助手」开启 AI 搜索"
         } else {
             "未检测到三星浏览器（$PKG_SAMSUNG_BROWSER）"
         }
