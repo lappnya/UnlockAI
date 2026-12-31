@@ -113,7 +113,6 @@ public final class SketchbookHook {
     private static volatile boolean sGlobalStyles = false;
     private static volatile boolean sRemoveVisibleWatermark = false;
     private static volatile Boolean sCloudCoreConfirmed = null;
-    private static volatile Boolean sLatchedGlobalStyles = null;
     private static volatile Boolean sStylesOpen = null;
     private static volatile Future<?> sActiveSyncFuture = null;
     /** Used on the main thread only. */
@@ -193,7 +192,9 @@ public final class SketchbookHook {
 
             @Override
             public void onActivityDestroyed(Activity activity) {
-                sOpenActivities--;
+                if (sOpenActivities > 0) {
+                    sOpenActivities--;
+                }
                 if (sOpenActivities == 0 && isOutdated()) {
                     restartIfOutdated(RESTART_AFTER_CLOSE_MS);
                 }
@@ -232,12 +233,12 @@ public final class SketchbookHook {
     }
 
     private static boolean isOutdated() {
-        Boolean latched = sLatchedGlobalStyles;
-        if (latched == null) {
+        Boolean open = sStylesOpen;
+        if (open == null) {
             return false;
         }
-        boolean unconfirmed = sGlobalStyles && Boolean.FALSE.equals(sStylesOpen);
-        return latched.booleanValue() != sGlobalStyles || unconfirmed;
+        boolean desiredOpen = Boolean.TRUE.equals(sCloudCoreConfirmed) && sGlobalStyles;
+        return open.booleanValue() != desiredOpen;
     }
 
     private static void maybeScheduleRefresh() {
@@ -401,9 +402,6 @@ public final class SketchbookHook {
             if (sStylesOpen == null) {
                 boolean confirmed = Boolean.TRUE.equals(sCloudCoreConfirmed);
                 boolean result = confirmed && sGlobalStyles;
-                if (confirmed) {
-                    sLatchedGlobalStyles = sGlobalStyles;
-                }
                 sStylesOpen = result;
                 HookEntry.logI(
                         "SketchbookHook: process styles="
@@ -775,6 +773,10 @@ public final class SketchbookHook {
         }
     }
 
+    private static boolean shouldRemoveVisibleWatermark() {
+        return sRemoveVisibleWatermark && !Boolean.FALSE.equals(sCloudCoreConfirmed);
+    }
+
     private static void hookVisibleWatermark(ClassLoader cl) {
         try {
             XposedHelpers.findAndHookMethod(
@@ -789,7 +791,7 @@ public final class SketchbookHook {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             maybeScheduleRefresh();
-                            if (sRemoveVisibleWatermark) {
+                            if (shouldRemoveVisibleWatermark()) {
                                 param.setResult(null);
                                 if (LOGGED_WATERMARK_SKIPPED.compareAndSet(false, true)) {
                                     HookEntry.logI(
@@ -816,7 +818,7 @@ public final class SketchbookHook {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             maybeScheduleRefresh();
-                            if (sRemoveVisibleWatermark) {
+                            if (shouldRemoveVisibleWatermark()) {
                                 if (param.args != null
                                         && param.args.length > 0
                                         && param.args[0] instanceof View) {

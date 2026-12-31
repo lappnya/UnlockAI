@@ -305,32 +305,44 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
 
         globalStylesPref.isChecked = globalStyles
         globalStylesPref.summary = when {
-            !globalStyles -> "人像、照片、宠物风格生成保持国行服务商"
+            !globalStyles -> "人像、照片、宠物风格及创意工作室保持国行服务商"
             editorActive == false -> EDITOR_MISSING
             cloudCoreActive == false ->
                 "未生效，请在模块管理器中勾选 Samsung Visual Cloud Core，并强制停止它"
-            else -> "人像、照片、宠物风格生成替换为外版服务"
+            else -> "人像、照片、宠物风格及创意工作室替换为外版服务（共用此开关）"
         }
 
         val removeWm = pendingRemoveWatermark
             ?: UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
         removeWatermarkPref.isChecked = removeWm
         removeWatermarkPref.summary = if (removeWm) {
-            "保存时不在左下角添加水印，仍保留隐形水印和内容凭证"
+            "图片编辑器与创意工作室保存时不添加左下角水印，仍保留隐形水印和内容凭证"
         } else {
             "保存时在左下角添加 AI 水印"
         }
 
         val editorVersion = resolveVersion(ctx, PKG_PHOTO_EDITOR)
         val cloudCoreVersion = resolveVersion(ctx, PKG_CLOUD_CORE)
-        openGalleryPref.summary = if (editorVersion != null) {
-            "图片编辑器 v$editorVersion"
-        } else {
-            "未检测到图片编辑器（$PKG_PHOTO_EDITOR）"
-        } + "\n" + if (cloudCoreVersion != null) {
-            "Samsung Visual Cloud Core v$cloudCoreVersion"
-        } else {
-            "未检测到 Samsung Visual Cloud Core，无法使用外版 AI 风格"
+        val sketchbookVersion = resolveVersion(ctx, PKG_SKETCHBOOK)
+        openGalleryPref.summary = buildString {
+            append(
+                if (editorVersion != null) {
+                    "图片编辑器 v$editorVersion"
+                } else {
+                    "未检测到图片编辑器（$PKG_PHOTO_EDITOR）"
+                }
+            )
+            append("\n")
+            append(
+                if (cloudCoreVersion != null) {
+                    "Samsung Visual Cloud Core v$cloudCoreVersion"
+                } else {
+                    "未检测到 Samsung Visual Cloud Core，无法使用外版 AI 风格"
+                }
+            )
+            if (sketchbookVersion != null) {
+                append("\n创意工作室 v$sketchbookVersion")
+            }
         }
     }
 
@@ -452,10 +464,13 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     }
 
     private fun showAppDetailsPicker(ctx: Context) {
-        val apps = listOf(
-            "图片编辑器" to PKG_PHOTO_EDITOR,
-            "Samsung Visual Cloud Core" to PKG_CLOUD_CORE
-        )
+        val apps = buildList {
+            add("图片编辑器" to PKG_PHOTO_EDITOR)
+            add("Samsung Visual Cloud Core" to PKG_CLOUD_CORE)
+            if (resolveVersion(ctx, PKG_SKETCHBOOK) != null) {
+                add("创意工作室" to PKG_SKETCHBOOK)
+            }
+        }
         AlertDialog.Builder(ctx)
             .setTitle("管理应用信息")
             .setItems(apps.map { it.first }.toTypedArray()) { _, which ->
@@ -482,6 +497,7 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
             "未生效，请在模块管理器中勾选图片编辑器，并强制停止它"
         const val PKG_PHOTO_EDITOR = "com.sec.android.mimage.photoretouching"
         const val PKG_CLOUD_CORE = "com.samsung.android.visual.cloudcore"
+        const val PKG_SKETCHBOOK = "com.samsung.android.app.sketchbook"
         const val PKG_GALLERY = "com.sec.android.gallery3d"
     }
 }
