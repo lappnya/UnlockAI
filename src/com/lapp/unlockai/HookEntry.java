@@ -105,6 +105,12 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     logI("handleLoadPackage: sketchbook (process=" + lpparam.processName + ")");
                     SketchbookHook.init(lpparam);
                 }
+            } else if ("com.samsung.android.smartsuggestions".equals(pkg)) {
+                if ("com.samsung.android.smartsuggestions".equals(lpparam.processName)
+                        || "com.samsung.android.smartsuggestions:moneta".equals(lpparam.processName)) {
+                    logI("handleLoadPackage: smartsuggestions (process=" + lpparam.processName + ")");
+                    GoodNudgeHook.init(lpparam);
+                }
             }
         } catch (Throwable t) {
             logE("handleLoadPackage failed for " + pkg, t);
