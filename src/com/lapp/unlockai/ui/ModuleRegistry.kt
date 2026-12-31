@@ -72,11 +72,11 @@ object ModuleRegistry {
         UnlockModule(
             id = ModuleId.GOODNUDGE,
             title = "GoodNudge",
-            subtitle = "情境智能提醒扩展",
-            shortSummary = "开发中",
-            badgeText = "开发中",
-            isCompleted = false,
-            iconRes = R.drawable.ic_circle_module_ext
+            subtitle = "Now Nudge 本地化增强",
+            shortSummary = "Now Nudge 本地化增强",
+            badgeText = "已就绪",
+            isCompleted = true,
+            iconRes = R.drawable.ic_circle_goodnudge
         )
     )
 

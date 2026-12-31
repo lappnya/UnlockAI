@@ -87,6 +87,18 @@ class NotiSumConfigProvider : ContentProvider() {
                 }
             }
 
+            METHOD_GET_GOODNUDGE_CONFIG -> Bundle().apply {
+                putBoolean(KEY_ENABLED, UnlockAiPrefs.isGoodNudgeEnabled(ctx))
+                putBoolean(
+                    KEY_GOODNUDGE_UNLOCK_AUTOFILL,
+                    UnlockAiPrefs.isGoodNudgeUnlockAutofillEnabled(ctx)
+                )
+                putBoolean(
+                    KEY_GOODNUDGE_RESTORE_PERSONAL_DATA,
+                    UnlockAiPrefs.isGoodNudgeRestorePersonalDataEnabled(ctx)
+                )
+            }
+
             METHOD_REPORT_NICEGALLERY_CONNECTION -> {
                 val server = extras?.getString(KEY_NICEGALLERY_SERVER)
                 if (!server.isNullOrBlank() && UnlockAiPrefs.isNiceGalleryEnabled(ctx)) {
@@ -290,6 +302,11 @@ class NotiSumConfigProvider : ContentProvider() {
             ) {
                 return
             }
+            if (method == METHOD_GET_GOODNUDGE_CONFIG &&
+                pkgs.any { it in GOODNUDGE_ALLOWED_PACKAGES }
+            ) {
+                return
+            }
         }
         throw SecurityException("Unauthorized caller uid=$callingUid method=$method")
     }
@@ -301,11 +318,13 @@ class NotiSumConfigProvider : ContentProvider() {
         val ASKAI_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/askai")
         val WEATHERGO_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/weathergo")
         val NICEGALLERY_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/nicegallery")
+        val GOODNUDGE_CONFIG_URI: Uri = Uri.parse("content://$AUTHORITY/goodnudge")
         const val METHOD_GET_NOTISUM_CONFIG = "get_notisum_config"
         const val METHOD_GET_HEALTHIN_CONFIG = "get_healthin_config"
         const val METHOD_GET_ASKAI_CONFIG = "get_askai_config"
         const val METHOD_GET_WEATHERGO_CONFIG = "get_weathergo_config"
         const val METHOD_GET_NICEGALLERY_CONFIG = "get_nicegallery_config"
+        const val METHOD_GET_GOODNUDGE_CONFIG = "get_goodnudge_config"
         const val METHOD_REPORT_NICEGALLERY_CONNECTION = "report_nicegallery_connection"
         const val METHOD_HEALTHIN_GENERATE = "healthin_generate"
         const val METHOD_SUMMARIZE_REMOTE = "summarize_remote"
@@ -325,6 +344,8 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
             "nicegallery_remove_visible_watermark"
         const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+        const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
+        const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
         const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
         const val KEY_NICEGALLERY_DETAIL = "nicegallery_detail"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"
@@ -374,6 +395,10 @@ class NotiSumConfigProvider : ContentProvider() {
             "com.sec.android.mimage.photoretouching",
             PACKAGE_CLOUD_CORE,
             "com.samsung.android.app.sketchbook"
+        )
+
+        private val GOODNUDGE_ALLOWED_PACKAGES = setOf(
+            "com.samsung.android.smartsuggestions"
         )
     }
 }

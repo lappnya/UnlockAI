@@ -274,6 +274,8 @@ object UnlockAiPrefs {
     private const val KEY_NICEGALLERY_REMOVE_VISIBLE_WATERMARK =
         "nicegallery_remove_visible_watermark"
     private const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
+    private const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
+    private const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
     private const val KEY_NICEGALLERY_LAST_SERVER = "nicegallery_last_server_"
     private const val KEY_NICEGALLERY_LAST_TIME = "nicegallery_last_time_"
     private const val KEY_NICEGALLERY_LAST_DETAIL = "nicegallery_last_detail_"
@@ -505,6 +507,7 @@ object UnlockAiPrefs {
                 prefs(context).edit()
                     .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
                     .apply()
+                notifyGoodNudgeConfigChanged(context)
             }
         }
     }
@@ -622,6 +625,28 @@ object UnlockAiPrefs {
     fun setNiceGalleryGlobalStylesEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_NICEGALLERY_GLOBAL_STYLES, enabled).apply()
         notifyNiceGalleryConfigChanged(context)
+    }
+
+    fun isGoodNudgeEnabled(context: Context): Boolean {
+        return isModuleEnabled(context, ModuleId.GOODNUDGE)
+    }
+
+    fun isGoodNudgeUnlockAutofillEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_GOODNUDGE_UNLOCK_AUTOFILL, true)
+    }
+
+    fun setGoodNudgeUnlockAutofillEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GOODNUDGE_UNLOCK_AUTOFILL, enabled).apply()
+        notifyGoodNudgeConfigChanged(context)
+    }
+
+    fun isGoodNudgeRestorePersonalDataEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_GOODNUDGE_RESTORE_PERSONAL_DATA, true)
+    }
+
+    fun setGoodNudgeRestorePersonalDataEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GOODNUDGE_RESTORE_PERSONAL_DATA, enabled).apply()
+        notifyGoodNudgeConfigChanged(context)
     }
 
     fun isHealthInEnabled(context: Context): Boolean {
@@ -993,6 +1018,16 @@ object UnlockAiPrefs {
         try {
             context.applicationContext.contentResolver.notifyChange(
                 NotiSumConfigProvider.NICEGALLERY_CONFIG_URI,
+                null
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun notifyGoodNudgeConfigChanged(context: Context) {
+        try {
+            context.applicationContext.contentResolver.notifyChange(
+                NotiSumConfigProvider.GOODNUDGE_CONFIG_URI,
                 null
             )
         } catch (_: Throwable) {

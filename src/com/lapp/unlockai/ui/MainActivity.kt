@@ -417,11 +417,7 @@ private fun handleModuleClick(ctx: android.content.Context, module: UnlockModule
             ctx.startActivity(Intent(ctx, NiceGallerySettingsActivity::class.java))
         }
         ModuleId.GOODNUDGE -> {
-            Toast.makeText(
-                ctx,
-                "${module.title} 正在规划中，敬请期待",
-                Toast.LENGTH_SHORT
-            ).show()
+            ctx.startActivity(Intent(ctx, GoodNudgeSettingsActivity::class.java))
         }
     }
 }

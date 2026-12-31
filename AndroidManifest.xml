@@ -15,6 +15,7 @@
         <package android:name="com.samsung.android.visual.cloudcore" />
         <package android:name="com.samsung.android.app.sketchbook" />
         <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.samsung.android.smartsuggestions" />
     </queries>
 
     <application
@@ -163,6 +164,14 @@
 
         <activity
             android:name=".ui.NiceGalleryAboutActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.GoodNudgeSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.GoodNudgeAboutActivity"
             android:exported="false" />
 
         <activity
