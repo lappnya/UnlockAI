@@ -8,6 +8,7 @@ enum class ModuleId {
     ASKAI,
     WEATHERGO,
     NICEGALLERY,
+    WRITEUP,
     GOODNUDGE
 }
 
@@ -68,6 +69,15 @@ object ModuleRegistry {
             badgeText = "已就绪",
             isCompleted = true,
             iconRes = R.drawable.ic_circle_nicegallery
+        ),
+        UnlockModule(
+            id = ModuleId.WRITEUP,
+            title = "WriteUp",
+            subtitle = "笔记和键盘的外版文字 AI",
+            shortSummary = "外版文字 AI",
+            badgeText = "已就绪",
+            isCompleted = true,
+            iconRes = R.drawable.ic_circle_writeup
         ),
         UnlockModule(
             id = ModuleId.GOODNUDGE,

@@ -252,6 +252,34 @@ enum class NiceGalleryRegionOption(
 /** Which server answered last, and the reply details as JSON. */
 class NiceGalleryConnectionRecord(val server: String, val time: Long, val detail: String)
 
+/** The apps whose cloud text AI can move to another server, each under the module it belongs to. */
+enum class TextAiApp(
+    val packageName: String,
+    val module: ModuleId,
+    /** Name of the app in the connection record. */
+    val label: String,
+    val switchTitle: String,
+    val summaryOn: String,
+    val summaryOff: String,
+    /** Modules that did something else before must not start to send text abroad on an update. */
+    val defaultOn: Boolean
+) {
+    NOTES(
+        "com.samsung.android.app.notes", ModuleId.WRITEUP,
+        "笔记", "笔记",
+        "智能排版、摘要和拼写更正使用外版服务", "智能排版、摘要和拼写更正保持国行服务商", defaultOn = true
+    ),
+    KEYBOARD(
+        "com.samsung.android.honeyboard", ModuleId.WRITEUP,
+        "键盘", "键盘",
+        "在任何应用里使用写作助手，都会使用外版服务", "写作助手保持国行服务商", defaultOn = true
+    );
+
+    companion object {
+        fun of(module: ModuleId): List<TextAiApp> = entries.filter { it.module == module }
+    }
+}
+
 object UnlockAiPrefs {
 
     private const val PREFS_NAME = "unlockai_prefs"
@@ -279,6 +307,8 @@ object UnlockAiPrefs {
     private const val KEY_NICEGALLERY_LAST_SERVER = "nicegallery_last_server_"
     private const val KEY_NICEGALLERY_LAST_TIME = "nicegallery_last_time_"
     private const val KEY_NICEGALLERY_LAST_DETAIL = "nicegallery_last_detail_"
+    private const val KEY_TEXT_AI_APP = "text_ai_app_"
+    private const val KEY_TEXT_AI_NOTICE_ACCEPTED = "text_ai_notice_accepted_"
     private const val KEY_KEEP_CHINA_ONLY = "keep_china_only"
     private const val KEY_CLOUD_PRIVACY_ACCEPTED = "cloud_privacy_accepted"
     private const val KEY_NOTISUM_MODEL_MODE = "notisum_model_mode"
@@ -471,7 +501,8 @@ object UnlockAiPrefs {
     fun isModuleEnabled(context: Context, moduleId: ModuleId): Boolean {
         return when (moduleId) {
             ModuleId.NOTISUM -> isNotiSumEnabled(context)
-            ModuleId.HEALTHIN, ModuleId.ASKAI, ModuleId.WEATHERGO, ModuleId.NICEGALLERY, ModuleId.GOODNUDGE -> {
+            ModuleId.HEALTHIN, ModuleId.ASKAI, ModuleId.WEATHERGO, ModuleId.NICEGALLERY,
+            ModuleId.WRITEUP, ModuleId.GOODNUDGE -> {
                 prefs(context).getBoolean("module_enabled_${moduleId.name.lowercase()}", false)
             }
         }
@@ -503,6 +534,12 @@ object UnlockAiPrefs {
                     .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
                     .apply()
                 notifyNiceGalleryConfigChanged(context)
+            }
+            ModuleId.WRITEUP -> {
+                prefs(context).edit()
+                    .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
+                    .apply()
+                TextAiSync.push(context)
             }
             ModuleId.GOODNUDGE -> {
                 prefs(context).edit()
@@ -562,6 +599,7 @@ object UnlockAiPrefs {
         return isModuleEnabled(context, ModuleId.NICEGALLERY)
     }
 
+    /** One choice for NiceGallery, WriteUp and BrowseAhead. The key is from the time of NiceGallery alone. */
     fun getNiceGalleryRegionOption(context: Context): NiceGalleryRegionOption {
         return NiceGalleryRegionOption.fromCode(
             prefs(context).getString(KEY_NICEGALLERY_COUNTRY_ISO, null)
@@ -571,6 +609,7 @@ object UnlockAiPrefs {
     fun setNiceGalleryRegionOption(context: Context, option: NiceGalleryRegionOption) {
         prefs(context).edit().putString(KEY_NICEGALLERY_COUNTRY_ISO, option.code).apply()
         notifyNiceGalleryConfigChanged(context)
+        TextAiSync.push(context)
     }
 
     /** Whether options that only exist in China keep using the server there, in all modules. */
@@ -581,6 +620,7 @@ object UnlockAiPrefs {
     fun setChinaOnlyKept(context: Context, kept: Boolean) {
         prefs(context).edit().putBoolean(KEY_KEEP_CHINA_ONLY, kept).apply()
         notifyNiceGalleryConfigChanged(context)
+        TextAiSync.push(context)
     }
 
     /** On by default, because the master switch alone used to turn this on. */
@@ -626,6 +666,30 @@ object UnlockAiPrefs {
             time = prefs(context).getLong(KEY_NICEGALLERY_LAST_TIME + kind, 0L),
             detail = prefs(context).getString(KEY_NICEGALLERY_LAST_DETAIL + kind, null).orEmpty()
         )
+    }
+
+    /** Whether the user has read that this module sends text abroad. */
+    fun isTextAiNoticeAccepted(context: Context, module: ModuleId): Boolean {
+        return prefs(context).getBoolean(KEY_TEXT_AI_NOTICE_ACCEPTED + module.name.lowercase(), false)
+    }
+
+    fun setTextAiNoticeAccepted(context: Context, module: ModuleId) {
+        prefs(context).edit()
+            .putBoolean(KEY_TEXT_AI_NOTICE_ACCEPTED + module.name.lowercase(), true)
+            .apply()
+    }
+
+    fun setTextAiAppEnabled(context: Context, app: TextAiApp, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_TEXT_AI_APP + app.name.lowercase(), enabled).apply()
+    }
+
+    fun isTextAiAppEnabled(context: Context, app: TextAiApp): Boolean {
+        return prefs(context).getBoolean(KEY_TEXT_AI_APP + app.name.lowercase(), app.defaultOn)
+    }
+
+    /** What is in effect, together with the master switch of the module. */
+    fun isTextAiRedirected(context: Context, app: TextAiApp): Boolean {
+        return isModuleEnabled(context, app.module) && isTextAiAppEnabled(context, app)
     }
 
     fun isNiceGalleryGlobalStylesEnabled(context: Context): Boolean {

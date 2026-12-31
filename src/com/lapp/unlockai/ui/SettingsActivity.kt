@@ -115,13 +115,13 @@ class SettingsPreferenceFragment : PreferenceFragmentCompat() {
 
     private fun chinaOnlySummary(kept: Boolean): String {
         return if (kept) {
-            "外版没有的图片风格，继续使用国行服务"
+            "外版没有的图片风格和帮写文体，继续使用国行服务"
         } else {
-            "图片风格全部使用外版服务"
+            "图片风格和帮写文体全部使用外版服务"
         }
     }
 
-    /** The picture apps follow when they start. */
+    /** The keyboard follows with the next request, the picture apps when they start. */
     private fun chinaOnlyHint(ctx: Context): String? {
         if (!UnlockAiPrefs.isNiceGalleryEnabled(ctx)) return null
         val editor = UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)

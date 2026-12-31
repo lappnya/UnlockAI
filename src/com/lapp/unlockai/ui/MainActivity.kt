@@ -35,6 +35,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         ensureHomeFragment(force = savedInstanceState == null)
+        // The service keeps its own copy, which would outlive cleared or reinstalled app data.
+        if (savedInstanceState == null) TextAiSync.push(this)
     }
 
     override fun onResume() {
@@ -118,8 +120,16 @@ class HomePreferenceFragment : PreferenceFragmentCompat() {
                         false
                     } else {
                         val enabled = newValue as? Boolean ?: true
-                        UnlockAiPrefs.setModuleEnabled(ctx, module.id, enabled)
-                        true
+                        if (enabled && needsWriteUpNotice(ctx, module)) {
+                            ctx.ensureTextAiNoticeAccepted(module.id) {
+                                UnlockAiPrefs.setModuleEnabled(ctx, module.id, true)
+                                isChecked = true
+                            }
+                            false
+                        } else {
+                            UnlockAiPrefs.setModuleEnabled(ctx, module.id, enabled)
+                            true
+                        }
                     }
                 }
             }
@@ -283,6 +293,11 @@ class HomeGridFragment : Fragment() {
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
+                        } else if (isChecked && needsWriteUpNotice(ctx, module)) {
+                            syncingSwitches = true
+                            buttonView.isChecked = false
+                            syncingSwitches = false
+                            ctx.ensureTextAiNoticeAccepted(module.id) { buttonView.isChecked = true }
                         } else {
                             UnlockAiPrefs.setModuleEnabled(ctx, module.id, isChecked)
                         }
@@ -391,6 +406,10 @@ class HomeGridFragment : Fragment() {
     }
 }
 
+private fun needsWriteUpNotice(ctx: Context, module: UnlockModule): Boolean {
+    return module.id == ModuleId.WRITEUP && !UnlockAiPrefs.isTextAiNoticeAccepted(ctx, module.id)
+}
+
 private fun handleModuleClick(ctx: android.content.Context, module: UnlockModule) {
     if (module.isCompleted && !UnlockAiPrefs.isModuleEnabled(ctx, module.id)) {
         Toast.makeText(
@@ -415,6 +434,9 @@ private fun handleModuleClick(ctx: android.content.Context, module: UnlockModule
         }
         ModuleId.NICEGALLERY -> {
             ctx.startActivity(Intent(ctx, NiceGallerySettingsActivity::class.java))
+        }
+        ModuleId.WRITEUP -> {
+            ctx.startActivity(Intent(ctx, WriteUpSettingsActivity::class.java))
         }
         ModuleId.GOODNUDGE -> {
             Toast.makeText(

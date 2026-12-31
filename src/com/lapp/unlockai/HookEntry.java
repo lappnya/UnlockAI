@@ -59,6 +59,7 @@ public final class HookEntry implements IXposedHookLoadPackage {
             } else if ("com.samsung.android.intellivoiceservice".equals(pkg)) {
                 logI("handleLoadPackage: intellivoiceservice (process=" + lpparam.processName + ")");
                 IntelliVoiceHook.init(lpparam);
+                TextAiHook.init(lpparam);
             } else if ("com.samsung.android.offline.languagemodel.chn".equals(pkg)) {
                 logI("handleLoadPackage: AICoreCHN (process=" + lpparam.processName + ")");
                 AiCoreChnHook.init(lpparam);
