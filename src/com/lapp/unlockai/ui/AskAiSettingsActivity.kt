@@ -31,6 +31,7 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
 
     private lateinit var bypassCountryPref: SwitchPreferenceCompat
     private lateinit var openBrowserPref: Preference
+    private val textAiRows = TextAiRows(this, ModuleId.ASKAI)
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         val ctx = requireContext()
@@ -52,6 +53,8 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
         screen.addPreference(bypassCountryPref)
 
         screen.addPreference(InsetPreferenceCategory(ctx))
+
+        textAiRows.addTo(screen)
 
         openBrowserPref = Preference(ctx).apply {
             key = "askai_open_sbrowser"
@@ -100,6 +103,7 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
         super.onResume()
         if (::bypassCountryPref.isInitialized) {
             syncFromPrefs()
+            textAiRows.refresh()
         }
     }
 

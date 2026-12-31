@@ -46,7 +46,7 @@ object ModuleRegistry {
         UnlockModule(
             id = ModuleId.ASKAI,
             title = "BrowseAhead",
-            subtitle = "三星浏览器美版特性",
+            subtitle = "三星浏览器美版特性与外版 AI 网页摘要",
             shortSummary = "美版浏览器特性",
             badgeText = "已就绪",
             isCompleted = true,

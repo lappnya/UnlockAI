@@ -49,6 +49,7 @@ public final class TextAiHook {
     private static final String HEADER_KIND = "request-type";
     private static final String KIND_ON_DEVICE = "ONDEVICE";
     private static final String HEADER_STREAMING = "streaming-mode";
+    private static final String APP_BROWSER = "com.sec.android.app.sbrowser";
     private static final String APP_KEYBOARD = "com.samsung.android.honeyboard";
     /** ResultCode.RESULT_NETWORK_ERROR of the Samsung SDK. */
     private static final int ERROR_NETWORK = 102;
@@ -192,12 +193,14 @@ public final class TextAiHook {
         }
     }
 
-    /** One redirected request. Holds none of its text, apart from an unfinished section of an outline. */
+    /** One redirected request. Holds none of its text, apart from the start of a page summary. */
     private static final class Request {
         final Context ctx;
         final String caller;
         final String country;
         final String server;
+        /** Null for all apps but the browser. */
+        final TextAiSummaryKeys summaryKeys;
         /** Null for all apps but the keyboard. */
         final TextAiOutline outline;
         boolean countryUsed;
@@ -208,6 +211,8 @@ public final class TextAiHook {
             this.caller = caller;
             this.country = country;
             this.server = "scs-" + NiceGalleryHook.clusterForCountry(country) + ".bixbyllm.com";
+            this.summaryKeys =
+                    APP_BROWSER.equals(caller) ? new TextAiSummaryKeys(streaming) : null;
             this.outline =
                     streaming && APP_KEYBOARD.equals(caller) ? new TextAiOutline() : null;
         }
@@ -361,6 +366,14 @@ public final class TextAiHook {
             Object log = XposedHelpers.callMethod(data, "getDebugLog");
             if (NiceGalleryConnection.isReply(log)) {
                 request.log = (String) log;
+            }
+            if (request.summaryKeys != null) {
+                List<?> results = (List<?>) XposedHelpers.callMethod(data, "getResultsList");
+                for (Object result : results) {
+                    String piece = (String) XposedHelpers.callMethod(result, "getContent");
+                    XposedHelpers.setObjectField(
+                            result, "content_", request.summaryKeys.next(piece));
+                }
             }
             if (request.outline != null) {
                 List<?> results = (List<?>) XposedHelpers.callMethod(data, "getResultsList");

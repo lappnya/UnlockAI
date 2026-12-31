@@ -273,6 +273,11 @@ enum class TextAiApp(
         "com.samsung.android.honeyboard", ModuleId.WRITEUP,
         "键盘", "键盘",
         "在任何应用里使用写作助手，都会使用外版服务", "写作助手保持国行服务商", defaultOn = true
+    ),
+    BROWSER(
+        "com.sec.android.app.sbrowser", ModuleId.ASKAI,
+        "浏览器", "外版 AI 网页摘要",
+        "提取摘要使用外版服务", "提取摘要保持国行服务商", defaultOn = false
     );
 
     companion object {
@@ -522,6 +527,7 @@ object UnlockAiPrefs {
                     .putBoolean("module_enabled_${moduleId.name.lowercase()}", enabled)
                     .apply()
                 notifyAskAiConfigChanged(context)
+                TextAiSync.push(context)
             }
             ModuleId.WEATHERGO -> {
                 prefs(context).edit()

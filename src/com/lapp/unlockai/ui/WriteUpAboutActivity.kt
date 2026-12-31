@@ -17,7 +17,7 @@ class WriteUpAboutActivity : AppCompatActivity() {
                 sectionTitle = "当前版本能做什么？",
                 items = listOf(
                     "换成外版文字 AI" to
-                        "三星笔记和三星键盘的联网文字 AI 改用三星的外版服务器，两个应用可以分别开关。",
+                        "三星笔记和三星键盘的联网文字 AI 改用三星的外版服务器，两个应用可以分别开关。浏览器的网页摘要在 BrowseAhead 中设置。",
                     "选择服务器" to
                         "默认使用亚洲服务器。可以在 UnlockAI 的“设置 → AI 服务商地点”换成美洲或欧洲，NiceGallery 和 BrowseAhead 共用这个选择。",
                     "查看连接记录" to

@@ -20,15 +20,24 @@ import dev.oneuiproject.oneui.preference.InsetPreferenceCategory
 
 internal const val TEXT_AI_SERVICE_NAME = "SamsungIntelliVoiceServices"
 
+private fun noticeOf(module: ModuleId): String {
+    return if (module == ModuleId.ASKAI) {
+        "网页内容由三星外版服务器处理。"
+    } else {
+        "选中或输入的文字由三星外版服务器处理。"
+    }
+}
+
 /** Asks once per module before text leaves the country. */
 internal fun Context.ensureTextAiNoticeAccepted(module: ModuleId, onAccepted: () -> Unit) {
     if (UnlockAiPrefs.isTextAiNoticeAccepted(this, module)) {
         onAccepted()
         return
     }
+    val name = if (module == ModuleId.ASKAI) TextAiApp.BROWSER.switchTitle else "WriteUp"
     AlertDialog.Builder(this)
-        .setTitle("开启 WriteUp？")
-        .setMessage("选中或输入的文字由三星外版服务器处理。")
+        .setTitle("开启$name？")
+        .setMessage(noticeOf(module))
         .setPositiveButton("开启") { _, _ ->
             UnlockAiPrefs.setTextAiNoticeAccepted(this, module)
             onAccepted()
