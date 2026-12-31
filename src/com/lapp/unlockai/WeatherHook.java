@@ -6,6 +6,8 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -48,6 +50,12 @@ public final class WeatherHook {
             "com.samsung.android.weather.data.repo.weather.converter.remote.ConvertRemoteForecastAndLocation";
     private static final String CONVERT_REMOTE_FORECAST_CLASS =
             "com.samsung.android.weather.data.repo.weather.converter.remote.ConvertRemoteForecast";
+    private static final String WEATHER_AND_LOCATION_CONTAINER_CLASS =
+            "com.samsung.android.weather.networkapi.api.model.container.WeatherAndLocationContainer";
+    private static final String FORECAST_AND_LOCATION_CONTAINER_CLASS =
+            "com.samsung.android.weather.networkapi.api.model.container.ForecastAndLocationContainer";
+    private static final String FORECAST_CONTAINER_CLASS =
+            "com.samsung.android.weather.networkapi.api.model.container.ForecastContainer";
     private static final String CONVERT_TO_WEATHER_ENTITY_CLASS =
             "com.samsung.android.weather.data.repo.weather.converter.local.ConvertToWeatherEntity";
     private static final String WEATHER_CLASS =
@@ -868,11 +876,29 @@ public final class WeatherHook {
             Class<?> weatherUnitsCls = XposedHelpers.findClass(WEATHER_UNITS_CLASS, cl);
 
             hookRemoteConverterInvoke(
-                    cl, CONVERT_REMOTE_WEATHER_CLASS, weatherCls, weatherUnitsCls, true);
+                    cl,
+                    CONVERT_REMOTE_WEATHER_CLASS,
+                    WEATHER_AND_LOCATION_CONTAINER_CLASS,
+                    3,
+                    weatherCls,
+                    weatherUnitsCls,
+                    true);
             hookRemoteConverterInvoke(
-                    cl, CONVERT_REMOTE_FORECAST_AND_LOCATION_CLASS, weatherCls, weatherUnitsCls, false);
+                    cl,
+                    CONVERT_REMOTE_FORECAST_AND_LOCATION_CLASS,
+                    FORECAST_AND_LOCATION_CONTAINER_CLASS,
+                    3,
+                    weatherCls,
+                    weatherUnitsCls,
+                    false);
             hookRemoteConverterInvoke(
-                    cl, CONVERT_REMOTE_FORECAST_CLASS, weatherCls, weatherUnitsCls, false);
+                    cl,
+                    CONVERT_REMOTE_FORECAST_CLASS,
+                    FORECAST_CONTAINER_CLASS,
+                    5,
+                    weatherCls,
+                    weatherUnitsCls,
+                    false);
 
             Class<?> convertToEntityCls = XposedHelpers.findClass(
                     CONVERT_TO_WEATHER_ENTITY_CLASS, cl);
@@ -902,32 +928,41 @@ public final class WeatherHook {
     private static void hookRemoteConverterInvoke(
             ClassLoader cl,
             String converterClassName,
+            String expectedContainerClassName,
+            int expectedParamCount,
             Class<?> weatherCls,
             Class<?> weatherUnitsCls,
             boolean captureConverterInstance) {
         try {
             Class<?> converterCls = XposedHelpers.findClass(converterClassName, cl);
-            Method target = null;
+            Class<?> containerCls = XposedHelpers.findClass(expectedContainerClassName, cl);
+            List<Method> matches = new ArrayList<>();
             for (Method m : converterCls.getDeclaredMethods()) {
                 if (m.isSynthetic() || m.isBridge()) {
                     continue;
                 }
-                int n = m.getParameterCount();
-                if (!m.getName().startsWith("invoke") || n < 3) {
+                if (!m.getName().startsWith("invoke")
+                        || m.getParameterCount() != expectedParamCount) {
                     continue;
                 }
                 Class<?>[] params = m.getParameterTypes();
-                if (params[n - 2] == weatherUnitsCls && params[n - 1].isInterface()) {
-                    target = m;
-                    break;
+                if (params[0] == containerCls
+                        && params[expectedParamCount - 2] == weatherUnitsCls
+                        && params[expectedParamCount - 1].isInterface()) {
+                    matches.add(m);
                 }
             }
-            if (target == null) {
+            if (matches.size() != 1) {
                 HookEntry.logE(
-                        "WeatherHook: invoke method not found on " + converterClassName, null);
+                        "WeatherHook: expected unique invoke on "
+                                + converterClassName
+                                + ", found "
+                                + matches.size(),
+                        null);
                 return;
             }
-            final Class<?> contIface = target.getParameterTypes()[target.getParameterCount() - 1];
+            Method target = matches.get(0);
+            final Class<?> contIface = target.getParameterTypes()[expectedParamCount - 1];
             HookEntry.hookExactMethod(
                     target,
                     new XC_MethodHook() {
@@ -940,30 +975,30 @@ public final class WeatherHook {
                                 return;
                             }
                             if (param.args == null
-                                    || param.args.length < 3
+                                    || param.args.length != expectedParamCount
                                     || param.args[0] == null) {
                                 return;
                             }
                             if (WeatherHybridHelper.isOwnTwcContainer(param.args[0])) {
                                 return;
                             }
-                            int n = param.args.length;
-                            Object units = param.args[n - 2];
-                            Object origCont = param.args[n - 1];
+                            Object units = param.args[expectedParamCount - 2];
+                            Object origCont = param.args[expectedParamCount - 1];
                             if (origCont == null || units == null) {
                                 return;
                             }
-                            param.args[n - 1] = WeatherHybridHelper.wrapContinuationForEnrichment(
-                                    cl, contIface, origCont, weatherCls, units);
+                            param.args[expectedParamCount - 1] =
+                                    WeatherHybridHelper.wrapContinuationForEnrichment(
+                                            cl, contIface, origCont, weatherCls, units);
                         }
 
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.args == null || param.args.length < 3) {
+                            if (param.args == null || param.args.length != expectedParamCount) {
                                 return;
                             }
-                            Object units = WeatherHybridHelper.extractWrappedUnits(
-                                    param.args[param.args.length - 1]);
+                            Object cont = param.args[expectedParamCount - 1];
+                            Object units = WeatherHybridHelper.extractWrappedUnits(cont);
                             if (units == null) {
                                 return;
                             }
@@ -971,12 +1006,8 @@ public final class WeatherHook {
                             if (!weatherCls.isInstance(res)) {
                                 return;
                             }
-                            try {
-                                WeatherHybridHelper.enrichChinaWeatherOrThrow(cl, res, units);
-                            } catch (WeatherHybridHelper.TwcFetchFailure f) {
-                                Throwable cause = f.getCause() != null ? f.getCause() : f;
-                                param.setThrowable(cause);
-                            }
+                            Object callerCtx = WeatherHybridHelper.extractWrappedContext(cont);
+                            WeatherHybridHelper.enrichChinaWeatherSafe(cl, res, units, callerCtx);
                         }
                     });
         } catch (Throwable t) {

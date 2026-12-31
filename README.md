@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.7.1-release.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.7.2-beta.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---
@@ -16,7 +16,7 @@
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
 | **AskAI** | 三星浏览器 Ask AI | 在浏览器主进程运行态放行远程版本禁用阈值，并可选跳过内置大陆地区排除名单，恢复 Ask AI 设置项与网页提问面板。 |
-| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，按经纬度混搭补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（缓存保留 15 分钟：后台刷新优先复用有效缓存且不覆盖，手动下拉刷新强制重拉并覆盖缓存；单次最长等待 60 秒，手动刷新超时若仍有 15 分钟内有效缓存则优先回退保留卡片；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供实验性天气壁纸模板与非 AI 动态粒子特效开关。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
+| **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，跟随三星天气原生刷新节奏直接按真实经纬度同步拉取并补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（不做额外天气数据缓存，若 TWC 超时或异常则自动跳过混搭并保证国行主天气正常更新；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供天气壁纸模板与非 AI 动态粒子特效开关（雨/雾/雪/光影叠加层）。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
 | **NiceGallery** | 图片编辑器外版 AI 修图、外版 AI 风格与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。 |
 
 ---
@@ -43,8 +43,8 @@
 | `com.sec.android.app.shealth` | 三星健康（国际版） | HealthIn |
 | `com.sec.android.app.sbrowser` | 三星浏览器 | AskAI |
 | `com.sec.android.daemonapp` | 三星天气 | WeatherGo |
-| `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（实验性天气壁纸） |
-| `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（实验性天气壁纸） |
+| `com.samsung.android.app.dressroom` | 壁纸与样式（可选） | WeatherGo（天气壁纸） |
+| `com.samsung.android.wallpaper.live` | 动态壁纸引擎（可选） | WeatherGo（天气壁纸） |
 | `com.sec.android.mimage.photoretouching` | 三星图片编辑器 | NiceGallery |
 | `com.samsung.android.visual.cloudcore` | Samsung Visual Cloud Core | NiceGallery（仅「外版 AI 风格」需要） |
 
@@ -159,16 +159,15 @@ flowchart LR
     W1 --> W1c["层 3 持久化地区与四卡策略: WeatherRegionProviderImpl (仅 0 参方法) 与国行混搭四卡开关"]
 
     WG --> W2["国行混搭与非阻塞高清雷达 · WeatherHybridHelper + WeatherRadarTuner"]
-    W2 --> W2a["刷新按任务追踪: RefreshWorker 实例登记 + 手动轮次号 + 已结束防重登, 后台不踩手动、无花粉同轮不重拉"]
-    W2 --> W2b["跨线程 TWC 隔离: 废除 ThreadLocal, 调用栈识别 .twc./twcRetrofitService + 严格 $ 方法名匹配"]
-    W2 --> W2c["独立双池与超时控制: 3 线程主取数 (60s) 与 2 线程坐标搜索 (15s + 10m/30m 失败冷却), 超时中断线程并抛 CancellationException 停流"]
-    W2 --> W2d["15m 温标隔离缓存: 后台复用不覆盖; 手动强拉覆盖, 超时/失败若仍有 15m 内有效缓存则优先回退保留卡片"]
-    W2 --> W2e["四卡安全合并: 活动预测复制列表替换; 花粉双写 pollenIndex 与 indexList (66/67/68); 洞察 copy$default 浅拷贝并重排 order"]
-    W2 --> W2f["非阻塞高清雷达 (WeatherRadarTuner): 入库 0ms 补 apiKey 并读内存/7 天盘缓存; 未命中后台防重异步 HEAD 探活 (异常仅 10m 冷却)"]
+    W2 --> W2a["原生联网转换挂钩: 拦截 ConvertRemoteWeather / ConvertRemoteForecastAndLocation / ConvertRemoteForecast 协程完成点 (早于写库前清空经纬度)"]
+    W2 --> W2b["跨线程 TWC 隔离: 调用栈识别 .twc./twcRetrofitService + 严格 $ 方法名匹配, OWN_TWC_CONTAINERS 防递归"]
+    W2 --> W2c["直连真实经纬度同步拉取: 复用原协程上下文并设 30s/15s 兜底超时, 无城市名搜索与自建天气缓存; 失败跳过混搭保国行 (抗 R8 混淆识别 Failure( 与 kotlin.Unit)"]
+    W2 --> W2d["四卡安全合并: 活动预测复制列表替换; 花粉双写 pollenIndex 与 indexList (66/67/68); 洞察 copy$default 浅拷贝并重排 order"]
+    W2 --> W2e["非阻塞高清雷达 (WeatherRadarTuner): 入库 0ms 补 apiKey 并读内存/7 天盘缓存; 未命中后台防重异步 HEAD 探活 (异常仅 10m 冷却)"]
 
     WG --> W3["dressroom (仅主进程) 与 wallpaper.live · WeatherWallpaperHook + DressRoomDexResolver"]
     W3 --> W3a["接入共享 WeatherGoConfig; 两进程 SemFloatingFeature.getString 为 WALLPAPER_STYLE 追加 ,GENWEATHER"]
-    W3 --> W3b["DressRoom 仅在实验开关开启时懒加载 DEX 解析 (关开关零扫描), 找齐即早停、异常不写空缓存"]
+    W3 --> W3b["DressRoom 仅在天气壁纸开关开启时懒加载 DEX 解析 (关开关零扫描), 找齐即早停、异常不写空缓存"]
     W3 --> W3c["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过 visionlvm 下载弹窗 (不支持 AI 照片重绘)"]
 ```
 

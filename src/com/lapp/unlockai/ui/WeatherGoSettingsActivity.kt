@@ -72,7 +72,7 @@ class WeatherGoPreferenceFragment : PreferenceFragmentCompat() {
 
         wallpaperProbePref = SwitchPreferenceCompat(ctx).apply {
             key = "weathergo_wallpaper_probe"
-            title = "实验性：天气壁纸粒子特效"
+            title = "天气壁纸粒子特效"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceChangeListener { _, newValue ->
