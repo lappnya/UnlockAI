@@ -9,6 +9,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -16,12 +17,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * GoodNudge hook for Samsung Smart Suggestions (Now Nudge).
- * Reads the 3 non-sensitive GoodNudge booleans via LSPosed native XSharedPreferences
+ * Reads the non-sensitive GoodNudge settings via LSPosed native XSharedPreferences
  * (goodnudge_prefs) to bypass Android's allow-association restriction on SmartSuggestions.
  * - Unlocks Rune.getSUPPORT_AUTOFILL_NUDGE() in the main process when enabled.
  * - Lazily initializes AutofillNudgeManager.assistDataCollector on demand if enabled later.
  * - Restores visibility of recall_personal_data in NudgeRecallSettingsFragment.
  * - Enables domestic IM chat capture (QQ) across the 3-layer ContentCapture/Parser/Reply funnel.
+ * - Optionally skips on-device reply LLM via SmartReplyResolver.execute(isSmartReplyOn=false).
  * Does not alter Rune.isChineseModel().
  */
 public final class GoodNudgeHook {
@@ -44,12 +46,17 @@ public final class GoodNudgeHook {
             "com.samsung.android.smartsuggestions.service.deepscreencapture.screenunderstanding.ScreenContentManager";
     private static final String LIVE_TRANSLATION_PARSER_CLASS =
             "com.samsung.android.smartsuggestions.service.deepscreencapture.screenunderstanding.LiveTranslationParser";
+    private static final String SMART_REPLY_RESOLVER_CLASS =
+            "com.samsung.android.smartsuggestions.service.smartreply.SmartReplyResolver";
 
     private static final String MODULE_PACKAGE = "com.lapp.unlockai";
     private static final String PUBLIC_PREFS_NAME = "goodnudge_prefs";
     private static final String KEY_ENABLED = "enabled";
     private static final String KEY_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill";
     private static final String KEY_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data";
+    private static final String KEY_UNLOCK_CHAT_RECOMMEND = "goodnudge_unlock_chat_recommend";
+    private static final String KEY_CHAT_APPS = "goodnudge_chat_apps";
+    private static final String KEY_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply";
     private static final long RELOAD_MIN_INTERVAL_MS = 1_000L;
 
     private static final Object CONFIG_LOCK = new Object();
@@ -59,6 +66,7 @@ public final class GoodNudgeHook {
     private static final AtomicBoolean LOGGED_QQ_CCS_ALLOW = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_QQ_SPEC_ALLOW = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_QQ_REPLY_ALLOW = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_CHAT_REPLY_SKIPPED = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_MISSING = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
 
@@ -66,6 +74,9 @@ public final class GoodNudgeHook {
     private static volatile boolean sGoodNudgeEnabled = false;
     private static volatile boolean sUnlockAutofill = true;
     private static volatile boolean sRestorePersonalData = true;
+    private static volatile boolean sUnlockChatRecommend = true;
+    private static volatile boolean sChatSmartReply = true;
+    private static volatile Set<String> sEnabledChatPackages = Collections.singleton(PKG_QQ);
     private static volatile boolean sConfigLoaded = false;
     private static volatile long sLastReloadCheckMs = 0L;
 
@@ -85,6 +96,7 @@ public final class GoodNudgeHook {
             hookDomesticChatSessionSupport(lpparam);
             hookDomesticChatParser(lpparam);
             hookDomesticChatReplyAllowlist(lpparam);
+            hookDomesticChatSmartReplyGate(lpparam);
         } else if (MONETA_PROCESS.equals(lpparam.processName)) {
             // Reserved for optional :moneta personal data management experiments.
         }
@@ -223,7 +235,7 @@ public final class GoodNudgeHook {
                         @Override
                         @SuppressWarnings("unchecked")
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableDomesticChat()) {
+                            if (!shouldEnableDomesticChat(PKG_QQ)) {
                                 return;
                             }
                             try {
@@ -275,7 +287,7 @@ public final class GoodNudgeHook {
                             }
                             ComponentName cn = (ComponentName) param.args[1];
                             if (PKG_QQ.equals(cn.getPackageName())
-                                    && shouldEnableDomesticChat()) {
+                                    && shouldEnableDomesticChat(PKG_QQ)) {
                                 param.setResult(Boolean.TRUE);
                                 if (LOGGED_QQ_SPEC_ALLOW.compareAndSet(false, true)) {
                                     HookEntry.logI(
@@ -309,7 +321,7 @@ public final class GoodNudgeHook {
                                     || !(param.args[0] instanceof List)) {
                                 return;
                             }
-                            if (!shouldEnableDomesticChat()) {
+                            if (!shouldEnableDomesticChat(PKG_QQ)) {
                                 return;
                             }
                             Object parsed = GoodNudgeChatParser.parseQqConversation(
@@ -336,7 +348,7 @@ public final class GoodNudgeHook {
                         @Override
                         @SuppressWarnings("unchecked")
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!shouldEnableDomesticChat()) {
+                            if (!shouldEnableDomesticChat(PKG_QQ)) {
                                 return;
                             }
                             Object res = param.getResult();
@@ -366,9 +378,56 @@ public final class GoodNudgeHook {
         }
     }
 
-    private static boolean shouldEnableDomesticChat() {
+    private static void hookDomesticChatSmartReplyGate(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            Class<?> resolverCls = XposedHelpers.findClassIfExists(
+                    SMART_REPLY_RESOLVER_CLASS, lpparam.classLoader);
+            if (resolverCls == null) {
+                HookEntry.logE("GoodNudgeHook: SmartReplyResolver class not found", null);
+                return;
+            }
+            XposedBridge.hookAllMethods(
+                    resolverCls,
+                    "execute",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.args == null
+                                    || param.args.length < 6
+                                    || !(param.args[1] instanceof String)) {
+                                return;
+                            }
+                            String pkg = (String) param.args[1];
+                            if (!PKG_QQ.equals(pkg) && !sEnabledChatPackages.contains(pkg)) {
+                                return;
+                            }
+                            if (!shouldGenerateChatReplies()
+                                    && Boolean.TRUE.equals(param.args[4])) {
+                                param.args[4] = Boolean.FALSE;
+                                if (LOGGED_CHAT_REPLY_SKIPPED.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "GoodNudgeHook: skipped reply LLM (isSmartReplyOn=false) for "
+                                                    + pkg);
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("GoodNudgeHook: hook SmartReplyResolver.execute failed", t);
+        }
+    }
+
+    private static boolean shouldEnableDomesticChat(String pkg) {
         refreshConfigIfNeeded(false);
-        return sConfigLoaded && sGoodNudgeEnabled;
+        return sConfigLoaded
+                && sGoodNudgeEnabled
+                && sUnlockChatRecommend
+                && sEnabledChatPackages.contains(pkg);
+    }
+
+    private static boolean shouldGenerateChatReplies() {
+        refreshConfigIfNeeded(false);
+        return !sConfigLoaded || sChatSmartReply;
     }
 
     private static boolean shouldUnlockAutofill() {
@@ -405,13 +464,39 @@ public final class GoodNudgeHook {
                     boolean nextEnabled = prefs.getBoolean(KEY_ENABLED, false);
                     boolean nextAutofill = prefs.getBoolean(KEY_UNLOCK_AUTOFILL, true);
                     boolean nextRestore = prefs.getBoolean(KEY_RESTORE_PERSONAL_DATA, true);
+                    boolean nextChatRecommend =
+                            prefs.getBoolean(KEY_UNLOCK_CHAT_RECOMMEND, true);
+                    boolean nextChatSmartReply =
+                            prefs.getBoolean(KEY_CHAT_SMART_REPLY, true);
+                    Set<String> nextChatApps;
+                    if (prefs.contains(KEY_CHAT_APPS)) {
+                        String rawApps = prefs.getString(KEY_CHAT_APPS, "");
+                        Set<String> parsed = new HashSet<>();
+                        if (rawApps != null && !rawApps.isEmpty()) {
+                            for (String token : rawApps.split(",")) {
+                                String trimmed = token.trim();
+                                if (!trimmed.isEmpty()) {
+                                    parsed.add(trimmed);
+                                }
+                            }
+                        }
+                        nextChatApps = Collections.unmodifiableSet(parsed);
+                    } else {
+                        nextChatApps = Collections.singleton(PKG_QQ);
+                    }
                     boolean changed = !sConfigLoaded
                             || nextEnabled != sGoodNudgeEnabled
                             || nextAutofill != sUnlockAutofill
-                            || nextRestore != sRestorePersonalData;
+                            || nextRestore != sRestorePersonalData
+                            || nextChatRecommend != sUnlockChatRecommend
+                            || nextChatSmartReply != sChatSmartReply
+                            || !nextChatApps.equals(sEnabledChatPackages);
                     sGoodNudgeEnabled = nextEnabled;
                     sUnlockAutofill = nextAutofill;
                     sRestorePersonalData = nextRestore;
+                    sUnlockChatRecommend = nextChatRecommend;
+                    sChatSmartReply = nextChatSmartReply;
+                    sEnabledChatPackages = nextChatApps;
                     sConfigLoaded = true;
                     LOGGED_CONFIG_MISSING.set(false);
                     LOGGED_CONFIG_ERROR.set(false);
@@ -423,6 +508,12 @@ public final class GoodNudgeHook {
                                         + nextAutofill
                                         + ", restoreData="
                                         + nextRestore
+                                        + ", chatRecommend="
+                                        + nextChatRecommend
+                                        + ", chatApps="
+                                        + nextChatApps
+                                        + ", chatSmartReply="
+                                        + nextChatSmartReply
                                         + ")");
                     }
                 } else if (LOGGED_CONFIG_MISSING.compareAndSet(false, true)) {

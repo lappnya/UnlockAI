@@ -97,6 +97,18 @@ class NotiSumConfigProvider : ContentProvider() {
                     KEY_GOODNUDGE_RESTORE_PERSONAL_DATA,
                     UnlockAiPrefs.isGoodNudgeRestorePersonalDataEnabled(ctx)
                 )
+                putBoolean(
+                    KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND,
+                    UnlockAiPrefs.isGoodNudgeUnlockChatRecommendEnabled(ctx)
+                )
+                putString(
+                    KEY_GOODNUDGE_CHAT_APPS,
+                    UnlockAiPrefs.getGoodNudgeChatApps(ctx).sorted().joinToString(",")
+                )
+                putBoolean(
+                    KEY_GOODNUDGE_CHAT_SMART_REPLY,
+                    UnlockAiPrefs.isGoodNudgeChatSmartReplyEnabled(ctx)
+                )
             }
 
             METHOD_REPORT_NICEGALLERY_CONNECTION -> {
@@ -346,6 +358,9 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
         const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
         const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
+        const val KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND = "goodnudge_unlock_chat_recommend"
+        const val KEY_GOODNUDGE_CHAT_APPS = "goodnudge_chat_apps"
+        const val KEY_GOODNUDGE_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply"
         const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
         const val KEY_NICEGALLERY_DETAIL = "nicegallery_detail"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"

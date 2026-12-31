@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
+import androidx.preference.SeslSwitchPreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import com.lapp.unlockai.R
 import dev.oneuiproject.oneui.preference.InsetPreferenceCategory
@@ -32,6 +33,7 @@ class GoodNudgeSettingsActivity : AppCompatActivity() {
 class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
 
     private lateinit var unlockAutofillPref: SwitchPreferenceCompat
+    private lateinit var unlockChatRecommendPref: SeslSwitchPreferenceScreen
     private lateinit var restorePersonalDataPref: SwitchPreferenceCompat
     private lateinit var openNudgeSettingsPref: Preference
     private lateinit var openAppInfoPref: Preference
@@ -54,6 +56,26 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(unlockAutofillPref)
+
+        unlockChatRecommendPref = SeslSwitchPreferenceScreen(ctx).apply {
+            key = "goodnudge_unlock_chat_recommend"
+            title = getString(R.string.goodnudge_chat_recommend_title)
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceClickListener {
+                startActivity(Intent(ctx, GoodNudgeChatRecommendActivity::class.java))
+                true
+            }
+            setOnPreferenceChangeListener { _, newValue ->
+                val enabled = newValue as? Boolean ?: true
+                UnlockAiPrefs.setGoodNudgeUnlockChatRecommendEnabled(ctx, enabled)
+                syncFromPrefs(pendingUnlockChatRecommend = enabled)
+                true
+            }
+        }
+        screen.addPreference(unlockChatRecommendPref)
+
+        screen.addPreference(InsetPreferenceCategory(ctx))
 
         restorePersonalDataPref = SwitchPreferenceCompat(ctx).apply {
             key = "goodnudge_restore_personal_data"
@@ -124,11 +146,16 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
 
     private fun syncFromPrefs(
         pendingUnlockAutofill: Boolean? = null,
+        pendingUnlockChatRecommend: Boolean? = null,
         pendingRestorePersonalData: Boolean? = null
     ) {
         val ctx = context ?: return
         val unlockAutofill =
             pendingUnlockAutofill ?: UnlockAiPrefs.isGoodNudgeUnlockAutofillEnabled(ctx)
+        val unlockChatRecommend =
+            pendingUnlockChatRecommend ?: UnlockAiPrefs.isGoodNudgeUnlockChatRecommendEnabled(ctx)
+        val chatApps = UnlockAiPrefs.getGoodNudgeChatApps(ctx)
+        val chatSmartReply = UnlockAiPrefs.isGoodNudgeChatSmartReplyEnabled(ctx)
         val restorePersonalData =
             pendingRestorePersonalData ?: UnlockAiPrefs.isGoodNudgeRestorePersonalDataEnabled(ctx)
 
@@ -137,6 +164,23 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
             "放行国行地区封锁，在第三方应用表单中触发 Now Nudge 填充建议"
         } else {
             "已暂停，保持国行原厂关闭状态"
+        }
+
+        unlockChatRecommendPref.isChecked = unlockChatRecommend
+        unlockChatRecommendPref.summary = if (!unlockChatRecommend) {
+            "已暂停，不抓取第三方聊天窗口"
+        } else {
+            val appLabels = GoodNudgeChatRecommendActivity.formatEnabledAppLabels(chatApps)
+            if (appLabels.isEmpty()) {
+                "已开启 · 尚未选择启用应用"
+            } else {
+                val replyStatus = if (chatSmartReply) {
+                    "已开启生成聊天回复"
+                } else {
+                    "仅保留行动建议（跳过回复模型）"
+                }
+                "已启用：$appLabels · $replyStatus"
+            }
         }
 
         restorePersonalDataPref.isChecked = restorePersonalData

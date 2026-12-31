@@ -58,6 +58,7 @@
     <string name="nicegallery_settings_title">NiceGallery</string>
     <string name="nicegallery_about_title">关于 NiceGallery</string>
     <string name="goodnudge_settings_title">GoodNudge</string>
+    <string name="goodnudge_chat_recommend_title">解锁聊天推荐</string>
     <string name="goodnudge_about_title">关于 GoodNudge</string>
     <string name="healthin_prompt_title">健康助手提示词设置</string>
     <string name="healthin_prompt_default_name">默认模板（自适应语言）</string>

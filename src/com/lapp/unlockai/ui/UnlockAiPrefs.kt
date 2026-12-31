@@ -277,6 +277,10 @@ object UnlockAiPrefs {
     private const val KEY_NICEGALLERY_GLOBAL_STYLES = "nicegallery_global_styles"
     private const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
     private const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
+    private const val KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND = "goodnudge_unlock_chat_recommend"
+    private const val KEY_GOODNUDGE_CHAT_APPS = "goodnudge_chat_apps"
+    private const val KEY_GOODNUDGE_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply"
+    private const val DEFAULT_GOODNUDGE_CHAT_APPS = "com.tencent.mobileqq"
     private const val KEY_NICEGALLERY_LAST_SERVER = "nicegallery_last_server_"
     private const val KEY_NICEGALLERY_LAST_TIME = "nicegallery_last_time_"
     private const val KEY_NICEGALLERY_LAST_DETAIL = "nicegallery_last_detail_"
@@ -647,6 +651,45 @@ object UnlockAiPrefs {
 
     fun setGoodNudgeRestorePersonalDataEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_GOODNUDGE_RESTORE_PERSONAL_DATA, enabled).apply()
+        notifyGoodNudgeConfigChanged(context)
+    }
+
+    fun isGoodNudgeUnlockChatRecommendEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND, true)
+    }
+
+    fun setGoodNudgeUnlockChatRecommendEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND, enabled).apply()
+        notifyGoodNudgeConfigChanged(context)
+    }
+
+    fun getGoodNudgeChatApps(context: Context): Set<String> {
+        val sp = prefs(context)
+        if (!sp.contains(KEY_GOODNUDGE_CHAT_APPS)) {
+            return setOf(DEFAULT_GOODNUDGE_CHAT_APPS)
+        }
+        val raw = sp.getString(KEY_GOODNUDGE_CHAT_APPS, "").orEmpty()
+        return raw.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    fun setGoodNudgeChatApps(context: Context, pkgs: Set<String>) {
+        val encoded = pkgs.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sorted()
+            .joinToString(",")
+        prefs(context).edit().putString(KEY_GOODNUDGE_CHAT_APPS, encoded).apply()
+        notifyGoodNudgeConfigChanged(context)
+    }
+
+    fun isGoodNudgeChatSmartReplyEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_GOODNUDGE_CHAT_SMART_REPLY, true)
+    }
+
+    fun setGoodNudgeChatSmartReplyEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GOODNUDGE_CHAT_SMART_REPLY, enabled).apply()
         notifyGoodNudgeConfigChanged(context)
     }
 
@@ -1040,6 +1083,18 @@ object UnlockAiPrefs {
                 .putBoolean(
                     NotiSumConfigProvider.KEY_GOODNUDGE_RESTORE_PERSONAL_DATA,
                     isGoodNudgeRestorePersonalDataEnabled(appCtx)
+                )
+                .putBoolean(
+                    NotiSumConfigProvider.KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND,
+                    isGoodNudgeUnlockChatRecommendEnabled(appCtx)
+                )
+                .putString(
+                    NotiSumConfigProvider.KEY_GOODNUDGE_CHAT_APPS,
+                    getGoodNudgeChatApps(appCtx).sorted().joinToString(",")
+                )
+                .putBoolean(
+                    NotiSumConfigProvider.KEY_GOODNUDGE_CHAT_SMART_REPLY,
+                    isGoodNudgeChatSmartReplyEnabled(appCtx)
                 )
                 .apply()
         } catch (t: Throwable) {
