@@ -278,6 +278,7 @@ object UnlockAiPrefs {
     private const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
     private const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
     private const val KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND = "goodnudge_unlock_chat_recommend"
+    private const val KEY_GOODNUDGE_UNLOCK_NOTIFICATION_NUDGE = "goodnudge_unlock_notification_nudge"
     private const val KEY_GOODNUDGE_CHAT_APPS = "goodnudge_chat_apps"
     private const val KEY_GOODNUDGE_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply"
     private const val DEFAULT_GOODNUDGE_CHAT_APPS = "com.tencent.mobileqq"
@@ -660,6 +661,15 @@ object UnlockAiPrefs {
 
     fun setGoodNudgeUnlockChatRecommendEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND, enabled).apply()
+        notifyGoodNudgeConfigChanged(context)
+    }
+
+    fun isGoodNudgeUnlockNotificationNudgeEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_GOODNUDGE_UNLOCK_NOTIFICATION_NUDGE, true)
+    }
+
+    fun setGoodNudgeUnlockNotificationNudgeEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GOODNUDGE_UNLOCK_NOTIFICATION_NUDGE, enabled).apply()
         notifyGoodNudgeConfigChanged(context)
     }
 

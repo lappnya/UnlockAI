@@ -48,6 +48,9 @@ import org.json.JSONObject;
 
 public final class SystemServerHook {
     private static final String PKG_WECHAT = "com.tencent.mm";
+    private static final String PKG_QQ = "com.tencent.mobileqq";
+    private static final Uri GOODNUDGE_CONFIG_URI = Uri.parse("content://com.lapp.unlockai.config/goodnudge");
+    private static final String GOODNUDGE_CONFIG_METHOD_GET = "get_goodnudge_config";
     private static final int SINGLE_MIN_TEXT_LEN = 50;
     private static final int GROUP_MIN_TOTAL_LEN = 12;
     private static final int MAX_GROUP_ITEMS = 12;
@@ -71,6 +74,7 @@ public final class SystemServerHook {
     private static final int ALARM_REQ_CODE = 3838;
 
     private static volatile boolean sNotiSumEnabled = true;
+    private static volatile boolean sGoodNudgeNotiEnabled = false;
     private static volatile boolean sRequireScreenOff = false;
     private static volatile int sCooldownSec = 0;
     private static volatile int sSingleMinTextLen = SINGLE_MIN_TEXT_LEN;
@@ -83,6 +87,8 @@ public final class SystemServerHook {
     private static final AtomicBoolean SUMMARY_TASK_HOOKED = new AtomicBoolean(false);
     private static final AtomicBoolean RESULT_CALLBACK_HOOKED = new AtomicBoolean(false);
     private static final AtomicBoolean RUNE_ENABLED_LOGGED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_NOTI_NUDGE_ALLOWLIST = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_NOTI_NUDGE_SCA_BYPASS = new AtomicBoolean(false);
     private static volatile java.lang.reflect.Method sSummaryInputFromMethod = null;
     private static volatile int sSummaryInputFromArity = 0;
     private static volatile boolean sSummaryStatusResolved = false;
@@ -211,6 +217,7 @@ public final class SystemServerHook {
         hookSummaryDispatchLambda(cl, nsmClass, inputClass);
         hookSummarizabilityAndInput(cl, nmsClass, inputClass);
         hookEnqueueRunnable(cl);
+        hookNotificationNudge(nmsClass);
     }
 
     private static void hookNmsLifecycle(ClassLoader cl, Class<?> nmsClass) {
@@ -253,6 +260,7 @@ public final class SystemServerHook {
                             applyAlarmDelaysForCooldown(summaryMgr, sCooldownSec);
                         }
                         ensureSummaryEnabledAndAccount(nms);
+                        applyNotificationNudgeAllowlist(nms, sGoodNudgeNotiEnabled);
                         Context nmsCtx = (Context) XposedHelpers.callMethod(nms, "getContext");
                         initConfigSync(nmsCtx);
                     } catch (Throwable t) {
@@ -1313,6 +1321,7 @@ public final class SystemServerHook {
                 }
             };
             targetCtx.getContentResolver().registerContentObserver(CONFIG_URI, true, observer);
+            targetCtx.getContentResolver().registerContentObserver(GOODNUDGE_CONFIG_URI, true, observer);
 
             IntentFilter receiverFilter = new IntentFilter();
             receiverFilter.addAction(Intent.ACTION_USER_UNLOCKED);
@@ -1373,6 +1382,7 @@ public final class SystemServerHook {
             if (um != null && !um.isUserUnlocked()) {
                 return;
             }
+            syncGoodNudgeConfigOnBackground(ctx);
             Bundle res = ctx.getContentResolver().call(CONFIG_URI, CONFIG_METHOD_GET, null, null);
             if (res == null) {
                 return;
@@ -3147,6 +3157,116 @@ public final class SystemServerHook {
                 wl.release();
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void syncGoodNudgeConfigOnBackground(Context ctx) {
+        try {
+            Bundle res = ctx.getContentResolver().call(
+                    GOODNUDGE_CONFIG_URI, GOODNUDGE_CONFIG_METHOD_GET, null, null);
+            if (res == null) {
+                return;
+            }
+            boolean next = res.getBoolean("enabled", false)
+                    && res.getBoolean("goodnudge_unlock_notification_nudge", true);
+            if (next != sGoodNudgeNotiEnabled) {
+                HookEntry.logI("GoodNudge Notification Nudge synced: enabled=" + next);
+            }
+            sGoodNudgeNotiEnabled = next;
+            applyNotificationNudgeAllowlist(sNmsRef, next);
+        } catch (Throwable t) {
+            HookEntry.logE("syncGoodNudgeConfigOnBackground failed", t);
+        }
+    }
+
+    private static void hookNotificationNudge(Class<?> nmsClass) {
+        if (nmsClass == null) {
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(
+                    nmsClass,
+                    "isNotificationNudgeEnabled",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                if (Boolean.TRUE.equals(param.getResult()) || !sGoodNudgeNotiEnabled) {
+                                    return;
+                                }
+                                Context ctx = (Context) XposedHelpers.callMethod(
+                                        param.thisObject, "getContext");
+                                if (ctx == null) {
+                                    return;
+                                }
+                                ContentResolver cr = ctx.getContentResolver();
+                                int enabled = Settings.Global.getInt(cr, "now_nudge_enabled", -1);
+                                int setting = Settings.Global.getInt(cr, "now_nudge_setting", -1);
+                                if (enabled == 1 && (setting == 1 || setting == -1)) {
+                                    param.setResult(Boolean.TRUE);
+                                    if (LOGGED_NOTI_NUDGE_SCA_BYPASS.compareAndSet(false, true)) {
+                                        HookEntry.logI(
+                                                "GoodNudge: bypassed mIsNudgeEnabledBySCA in isNotificationNudgeEnabled() -> true");
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                HookEntry.logE("isNotificationNudgeEnabled hook failed", t);
+                            }
+                        }
+                    });
+            HookEntry.logI("GoodNudge: hooked NMS.isNotificationNudgeEnabled()");
+        } catch (Throwable t) {
+            HookEntry.logE("hookNotificationNudge init failed", t);
+        }
+    }
+
+    private static void applyNotificationNudgeAllowlist(Object nms, boolean enabled) {
+        if (nms == null) {
+            return;
+        }
+        try {
+            Object raw = XposedHelpers.getObjectField(nms, "mNotificationNudgeAllowedPackageList");
+            if (!(raw instanceof List)) {
+                return;
+            }
+            List<?> current = (List<?>) raw;
+            ArrayList<String> updated = new ArrayList<>();
+            for (Object item : current) {
+                if (item instanceof String) {
+                    updated.add((String) item);
+                }
+            }
+            boolean changed = false;
+            if (enabled) {
+                if (!updated.contains(PKG_WECHAT)) {
+                    updated.add(PKG_WECHAT);
+                    changed = true;
+                }
+                if (!updated.contains(PKG_QQ)) {
+                    updated.add(PKG_QQ);
+                    changed = true;
+                }
+                if (changed) {
+                    XposedHelpers.setObjectField(
+                            nms, "mNotificationNudgeAllowedPackageList", updated);
+                    if (LOGGED_NOTI_NUDGE_ALLOWLIST.compareAndSet(false, true)) {
+                        HookEntry.logI(
+                                "GoodNudge: added WeChat/QQ to mNotificationNudgeAllowedPackageList (size="
+                                        + updated.size()
+                                        + ")");
+                    }
+                }
+            } else {
+                changed = updated.remove(PKG_WECHAT) | updated.remove(PKG_QQ);
+                if (changed) {
+                    XposedHelpers.setObjectField(
+                            nms, "mNotificationNudgeAllowedPackageList", updated);
+                    HookEntry.logI(
+                            "GoodNudge: removed WeChat/QQ from mNotificationNudgeAllowedPackageList");
+                }
+            }
+        } catch (Throwable t) {
+            HookEntry.logE("applyNotificationNudgeAllowlist failed", t);
         }
     }
 

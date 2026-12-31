@@ -34,6 +34,7 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
 
     private lateinit var unlockAutofillPref: SwitchPreferenceCompat
     private lateinit var unlockChatRecommendPref: SeslSwitchPreferenceScreen
+    private lateinit var unlockNotificationNudgePref: SwitchPreferenceCompat
     private lateinit var restorePersonalDataPref: SwitchPreferenceCompat
     private lateinit var openNudgeSettingsPref: Preference
     private lateinit var openAppInfoPref: Preference
@@ -74,6 +75,20 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
             }
         }
         screen.addPreference(unlockChatRecommendPref)
+
+        unlockNotificationNudgePref = SwitchPreferenceCompat(ctx).apply {
+            key = "goodnudge_unlock_notification_nudge"
+            title = "解锁通知栏 Nudge"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceChangeListener { _, newValue ->
+                val enabled = newValue as? Boolean ?: true
+                UnlockAiPrefs.setGoodNudgeUnlockNotificationNudgeEnabled(ctx, enabled)
+                syncFromPrefs(pendingUnlockNotificationNudge = enabled)
+                true
+            }
+        }
+        screen.addPreference(unlockNotificationNudgePref)
 
         screen.addPreference(InsetPreferenceCategory(ctx))
 
@@ -147,6 +162,7 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
     private fun syncFromPrefs(
         pendingUnlockAutofill: Boolean? = null,
         pendingUnlockChatRecommend: Boolean? = null,
+        pendingUnlockNotificationNudge: Boolean? = null,
         pendingRestorePersonalData: Boolean? = null
     ) {
         val ctx = context ?: return
@@ -154,6 +170,9 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
             pendingUnlockAutofill ?: UnlockAiPrefs.isGoodNudgeUnlockAutofillEnabled(ctx)
         val unlockChatRecommend =
             pendingUnlockChatRecommend ?: UnlockAiPrefs.isGoodNudgeUnlockChatRecommendEnabled(ctx)
+        val unlockNotificationNudge =
+            pendingUnlockNotificationNudge
+                ?: UnlockAiPrefs.isGoodNudgeUnlockNotificationNudgeEnabled(ctx)
         val chatApps = UnlockAiPrefs.getGoodNudgeChatApps(ctx)
         val chatSmartReply = UnlockAiPrefs.isGoodNudgeChatSmartReplyEnabled(ctx)
         val restorePersonalData =
@@ -181,6 +200,13 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
                 }
                 "已启用：$appLabels · $replyStatus"
             }
+        }
+
+        unlockNotificationNudgePref.isChecked = unlockNotificationNudge
+        unlockNotificationNudgePref.summary = if (unlockNotificationNudge) {
+            "在系统通知服务中放行微信与 QQ 通知（零注入），下拉展开通知触发 Now Nudge（需软重启生效）"
+        } else {
+            "已暂停，恢复系统原厂通知栏 Nudge 白名单"
         }
 
         restorePersonalDataPref.isChecked = restorePersonalData

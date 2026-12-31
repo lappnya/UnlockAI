@@ -101,6 +101,10 @@ class NotiSumConfigProvider : ContentProvider() {
                     KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND,
                     UnlockAiPrefs.isGoodNudgeUnlockChatRecommendEnabled(ctx)
                 )
+                putBoolean(
+                    KEY_GOODNUDGE_UNLOCK_NOTIFICATION_NUDGE,
+                    UnlockAiPrefs.isGoodNudgeUnlockNotificationNudgeEnabled(ctx)
+                )
                 putString(
                     KEY_GOODNUDGE_CHAT_APPS,
                     UnlockAiPrefs.getGoodNudgeChatApps(ctx).sorted().joinToString(",")
@@ -359,6 +363,7 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_GOODNUDGE_UNLOCK_AUTOFILL = "goodnudge_unlock_autofill"
         const val KEY_GOODNUDGE_RESTORE_PERSONAL_DATA = "goodnudge_restore_personal_data"
         const val KEY_GOODNUDGE_UNLOCK_CHAT_RECOMMEND = "goodnudge_unlock_chat_recommend"
+        const val KEY_GOODNUDGE_UNLOCK_NOTIFICATION_NUDGE = "goodnudge_unlock_notification_nudge"
         const val KEY_GOODNUDGE_CHAT_APPS = "goodnudge_chat_apps"
         const val KEY_GOODNUDGE_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply"
         const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
