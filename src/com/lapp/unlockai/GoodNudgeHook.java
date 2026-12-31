@@ -1,6 +1,7 @@
 package com.lapp.unlockai;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.os.Bundle;
 import android.os.SystemClock;
 import de.robv.android.xposed.XC_MethodHook;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -24,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * - Restores visibility of recall_personal_data in NudgeRecallSettingsFragment.
  * - Enables domestic IM chat capture (QQ) across the 3-layer ContentCapture/Parser/Reply funnel.
  * - Optionally skips on-device reply LLM via SmartReplyResolver.execute(isSmartReplyOn=false).
+ * - Fixes PdeUtil.isSupportedLanguage() false negative on China ROM (missing .chn package name).
  * Does not alter Rune.isChineseModel().
  */
 public final class GoodNudgeHook {
@@ -48,6 +51,8 @@ public final class GoodNudgeHook {
             "com.samsung.android.smartsuggestions.service.deepscreencapture.screenunderstanding.LiveTranslationParser";
     private static final String SMART_REPLY_RESOLVER_CLASS =
             "com.samsung.android.smartsuggestions.service.smartreply.SmartReplyResolver";
+    private static final String PDE_UTIL_CLASS =
+            "com.samsung.android.app.deepsky.baseutil.pde.PdeUtil";
 
     private static final String MODULE_PACKAGE = "com.lapp.unlockai";
     private static final String PUBLIC_PREFS_NAME = "goodnudge_prefs";
@@ -67,6 +72,7 @@ public final class GoodNudgeHook {
     private static final AtomicBoolean LOGGED_QQ_SPEC_ALLOW = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_QQ_REPLY_ALLOW = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CHAT_REPLY_SKIPPED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_PDE_LANG_FIX = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_MISSING = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
 
@@ -97,6 +103,7 @@ public final class GoodNudgeHook {
             hookDomesticChatParser(lpparam);
             hookDomesticChatReplyAllowlist(lpparam);
             hookDomesticChatSmartReplyGate(lpparam);
+            hookPdeSupportedLanguage(lpparam);
         } else if (MONETA_PROCESS.equals(lpparam.processName)) {
             // Reserved for optional :moneta personal data management experiments.
         }
@@ -415,6 +422,63 @@ public final class GoodNudgeHook {
         } catch (Throwable t) {
             HookEntry.logE("GoodNudgeHook: hook SmartReplyResolver.execute failed", t);
         }
+    }
+
+    private static void hookPdeSupportedLanguage(XC_LoadPackage.LoadPackageParam lpparam) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    PDE_UTIL_CLASS,
+                    lpparam.classLoader,
+                    "isSupportedLanguage",
+                    Context.class,
+                    String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(param.getResult())) {
+                                return;
+                            }
+                            if (!shouldFixPdeRecallLanguage()) {
+                                return;
+                            }
+                            if (param.args == null || param.args.length < 2 || param.args[0] == null) {
+                                return;
+                            }
+                            String lang = (param.args[1] instanceof String)
+                                    ? (String) param.args[1]
+                                    : null;
+                            if (lang == null || lang.isEmpty()) {
+                                lang = Locale.getDefault().getLanguage();
+                            }
+                            if (lang == null || lang.isEmpty()) {
+                                return;
+                            }
+                            String norm = lang.toLowerCase(Locale.ROOT);
+                            if ("zh".equals(norm)
+                                    || norm.startsWith("zh-")
+                                    || norm.startsWith("zh_")
+                                    || "en".equals(norm)
+                                    || norm.startsWith("en-")
+                                    || norm.startsWith("en_")) {
+                                param.setResult(Boolean.TRUE);
+                                if (LOGGED_PDE_LANG_FIX.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "GoodNudgeHook: bypassed PdeUtil.isSupportedLanguage("
+                                                    + norm
+                                                    + ") -> true");
+                                }
+                            }
+                        }
+                    });
+            HookEntry.logI("GoodNudgeHook: hooked PdeUtil.isSupportedLanguage()");
+        } catch (Throwable t) {
+            HookEntry.logE("GoodNudgeHook: hook PdeUtil.isSupportedLanguage() failed", t);
+        }
+    }
+
+    private static boolean shouldFixPdeRecallLanguage() {
+        refreshConfigIfNeeded(false);
+        return sConfigLoaded && sGoodNudgeEnabled;
     }
 
     private static boolean shouldEnableDomesticChat(String pkg) {
