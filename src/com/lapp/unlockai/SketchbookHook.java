@@ -3,11 +3,17 @@ package com.lapp.unlockai;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.View;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -68,6 +74,10 @@ public final class SketchbookHook {
             "com.samsung.android.app.sketchbook.template.seed.homecard.HomeCardTemplateSeed";
     private static final String CLASS_MULTIMODAL_INPUT_STEP =
             "com.samsung.android.app.sketchbook.executor.pipeline.inputdata.MakeInputForMultiModalViaNanoBananaScsStep";
+    private static final String CLASS_WATERMARK_UTILS =
+            "com.samsung.android.app.sketchbook.common.utils.watermark.WatermarkUtils";
+    private static final String CLASS_WATERMARK_OVERLAY_UTILS =
+            "com.samsung.android.app.sketchbook.common.utils.watermark.WatermarkOverlayUtils";
 
     private static final Set<String> ALLOWED_CHINA_GATE_CALLERS =
             Collections.unmodifiableSet(
@@ -94,6 +104,8 @@ public final class SketchbookHook {
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_FILTERED_DYNAMIC = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_HOMECARD_VERSION = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_WATERMARK_SKIPPED = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_OVERLAY_HIDDEN = new AtomicBoolean(false);
     private static final Set<String> LOGGED_CHINA_BYPASS = ConcurrentHashMap.newKeySet();
     private static final Set<String> LOGGED_STYLE_MAP = ConcurrentHashMap.newKeySet();
 
@@ -127,6 +139,7 @@ public final class SketchbookHook {
         hookChinaDynamicStylesFilter(cl);
         hookHomeCardSeedVersion(cl);
         hookNanoBananaStyleFallback(cl);
+        hookVisibleWatermark(cl);
         HookEntry.logI("SketchbookHook: installed");
     }
 
@@ -286,6 +299,10 @@ public final class SketchbookHook {
                 LOGGED_CONFIG_ERROR.set(false);
 
                 if (changed) {
+                    if (prevWm != removeWm) {
+                        LOGGED_WATERMARK_SKIPPED.set(false);
+                        LOGGED_OVERLAY_HIDDEN.set(false);
+                    }
                     saveLocalCache(ctx);
                     HookEntry.logI(
                             "SketchbookHook: synced via VisualCloudCore ("
@@ -755,6 +772,68 @@ public final class SketchbookHook {
                     "SketchbookHook: hook MakeInputForMultiModalViaNanoBananaScsStep.getStyleName"
                             + " failed",
                     t);
+        }
+    }
+
+    private static void hookVisibleWatermark(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    CLASS_WATERMARK_UTILS,
+                    cl,
+                    "drawWatermark",
+                    Context.class,
+                    Canvas.class,
+                    Bitmap.class,
+                    Bitmap.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            maybeScheduleRefresh();
+                            if (sRemoveVisibleWatermark) {
+                                param.setResult(null);
+                                if (LOGGED_WATERMARK_SKIPPED.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "SketchbookHook: skipped visible AI watermark drawing");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "SketchbookHook: hook WatermarkUtils.drawWatermark failed", t);
+        }
+
+        try {
+            XposedHelpers.findAndHookMethod(
+                    CLASS_WATERMARK_OVERLAY_UTILS,
+                    cl,
+                    "setupWatermarkOverlay",
+                    LinearLayout.class,
+                    ImageView.class,
+                    TextView.class,
+                    Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            maybeScheduleRefresh();
+                            if (sRemoveVisibleWatermark) {
+                                if (param.args != null
+                                        && param.args.length > 0
+                                        && param.args[0] instanceof View) {
+                                    ((View) param.args[0]).setVisibility(View.GONE);
+                                }
+                                param.setResult(null);
+                                if (LOGGED_OVERLAY_HIDDEN.compareAndSet(false, true)) {
+                                    HookEntry.logI(
+                                            "SketchbookHook: hid visible AI watermark preview"
+                                                    + " overlay");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE(
+                    "SketchbookHook: hook WatermarkOverlayUtils.setupWatermarkOverlay failed", t);
         }
     }
 
