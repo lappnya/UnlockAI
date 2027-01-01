@@ -405,11 +405,10 @@ public final class GoodNudgeHook {
                                 return;
                             }
                             String pkg = (String) param.args[1];
-                            if (!PKG_QQ.equals(pkg) && !sEnabledChatPackages.contains(pkg)) {
+                            if (!shouldEnableDomesticChat(pkg)) {
                                 return;
                             }
-                            if (!shouldGenerateChatReplies()
-                                    && Boolean.TRUE.equals(param.args[4])) {
+                            if (!sChatSmartReply && Boolean.TRUE.equals(param.args[4])) {
                                 param.args[4] = Boolean.FALSE;
                                 if (LOGGED_CHAT_REPLY_SKIPPED.compareAndSet(false, true)) {
                                     HookEntry.logI(
@@ -487,11 +486,6 @@ public final class GoodNudgeHook {
                 && sGoodNudgeEnabled
                 && sUnlockChatRecommend
                 && sEnabledChatPackages.contains(pkg);
-    }
-
-    private static boolean shouldGenerateChatReplies() {
-        refreshConfigIfNeeded(false);
-        return !sConfigLoaded || sChatSmartReply;
     }
 
     private static boolean shouldUnlockAutofill() {

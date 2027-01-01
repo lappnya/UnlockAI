@@ -36,7 +36,7 @@ final class NiceGalleryDexResolver {
     private static final String CACHE_REL_PATH = "cache/unlockai_nicegallery_anchors.properties";
     private static final String CLOUD_CORE_CACHE_REL_PATH =
             "cache/unlockai_cloudcore_anchors.properties";
-    private static final String CLOUD_CORE_SCHEMA_VER = "2";
+    private static final String CLOUD_CORE_SCHEMA_VER = "3";
     private static final String ANCHOR_VCC_SERVER_LOG = "Server log:\n";
     private static final String ANCHOR_VCC_SERVER_LATENCY = "scsServerLatency";
     private static final String ANCHOR_VCC_UPLOAD_LATENCY = "dataReceivedElapsedTime";
@@ -51,6 +51,9 @@ final class NiceGalleryDexResolver {
     private static final String ANCHOR_VCC_MCC_KEY = "mcc";
     private static final String ANCHOR_VCC_SET_COUNTRY = "@setCountryCode, network countryISO : ";
     private static final String ANCHOR_VCC_COUNTRY_KEY = "network-country-code";
+    private static final String ANCHOR_VCC_SSP_APP_ID = "ssp-app-id";
+    private static final String ANCHOR_VCC_PACKAGE_NAME = "package-name";
+    private static final String ANCHOR_VCC_SIGNING_KEY = "package-signing-key";
 
     static final class CloudCoreAnchors {
         String replyParser = "";
@@ -58,6 +61,8 @@ final class NiceGalleryDexResolver {
         String fetchEndpointMethod = "";
         String setMccMethod = "";
         String setCountryCodeMethod = "";
+        String callerMetaClass = "";
+        String callerPkgField = "";
         boolean cacheHit = false;
 
         boolean hasEndpointHooks() {
@@ -68,11 +73,16 @@ final class NiceGalleryDexResolver {
             return !replyParser.isEmpty();
         }
 
+        boolean hasCallerPkgField() {
+            return !callerMetaClass.isEmpty() && !callerPkgField.isEmpty();
+        }
+
         boolean allFound() {
             return hasReplyParser()
                     && hasEndpointHooks()
                     && !setMccMethod.isEmpty()
-                    && !setCountryCodeMethod.isEmpty();
+                    && !setCountryCodeMethod.isEmpty()
+                    && hasCallerPkgField();
         }
 
         Properties toProperties(String apkStamp) {
@@ -84,6 +94,8 @@ final class NiceGalleryDexResolver {
             p.setProperty("fetchEndpointMethod", fetchEndpointMethod);
             p.setProperty("setMccMethod", setMccMethod);
             p.setProperty("setCountryCodeMethod", setCountryCodeMethod);
+            p.setProperty("callerMetaClass", callerMetaClass);
+            p.setProperty("callerPkgField", callerPkgField);
             return p;
         }
 
@@ -93,15 +105,21 @@ final class NiceGalleryDexResolver {
             fetchEndpointMethod = Anchors.getOrEmpty(p, "fetchEndpointMethod");
             setMccMethod = Anchors.getOrEmpty(p, "setMccMethod");
             setCountryCodeMethod = Anchors.getOrEmpty(p, "setCountryCodeMethod");
+            callerMetaClass = Anchors.getOrEmpty(p, "callerMetaClass");
+            callerPkgField = Anchors.getOrEmpty(p, "callerPkgField");
         }
 
         String summary() {
+            String callerPkg = hasCallerPkgField()
+                    ? callerMetaClass + "." + callerPkgField
+                    : "<missing>";
             return "cacheHit=" + cacheHit
                     + ", requester=" + orMissing(requesterMethod)
                     + ", fetchEndpoint=" + orMissing(fetchEndpointMethod)
                     + ", setMcc=" + orMissing(setMccMethod)
                     + ", setCountryCode=" + orMissing(setCountryCodeMethod)
-                    + ", replyParser=" + orMissing(replyParser);
+                    + ", replyParser=" + orMissing(replyParser)
+                    + ", callerPkg=" + callerPkg;
         }
 
         private static String orMissing(String value) {
@@ -358,13 +376,17 @@ final class NiceGalleryDexResolver {
                 int idxMccKey = out.setMccMethod.isEmpty() ? t.findString(ANCHOR_VCC_MCC_KEY) : -1;
                 int idxSetCountry = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_SET_COUNTRY) : -1;
                 int idxCountryKey = out.setCountryCodeMethod.isEmpty() ? t.findString(ANCHOR_VCC_COUNTRY_KEY) : -1;
+                int idxSspAppId = !out.hasCallerPkgField() ? t.findString(ANCHOR_VCC_SSP_APP_ID) : -1;
+                int idxPkgName = !out.hasCallerPkgField() ? t.findString(ANCHOR_VCC_PACKAGE_NAME) : -1;
+                int idxSigningKey = !out.hasCallerPkgField() ? t.findString(ANCHOR_VCC_SIGNING_KEY) : -1;
 
                 boolean lookReply = idxServerLog >= 0 && idxServerLatency >= 0 && idxUploadLatency >= 0;
                 boolean lookRequester = idxLvmPref >= 0 && idxEndpointKey >= 0 && idxTryGet >= 0;
                 boolean lookFetch = idxGetEndpoint >= 0 && idxNextCallable >= 0;
                 boolean lookMcc = idxSetMcc >= 0 && idxMccKey >= 0;
                 boolean lookCountry = idxSetCountry >= 0 && idxCountryKey >= 0;
-                if (!lookReply && !lookRequester && !lookFetch && !lookMcc && !lookCountry) {
+                boolean lookCallerPkg = idxSspAppId >= 0 && idxPkgName >= 0 && idxSigningKey >= 0;
+                if (!lookReply && !lookRequester && !lookFetch && !lookMcc && !lookCountry && !lookCallerPkg) {
                     continue;
                 }
 
@@ -404,7 +426,8 @@ final class NiceGalleryDexResolver {
                             && isStatic
                             && "(Landroid/content/Context;Ljava/util/Map;)".equals(sig[2])
                             && "Ljava/util/Map;".equals(sig[1]);
-                    if (!wantReply && !wantRequester && !wantFetch && !wantMcc && !wantCountry) {
+                    boolean wantCallerPkg = lookCallerPkg && !out.hasCallerPkgField();
+                    if (!wantReply && !wantRequester && !wantFetch && !wantMcc && !wantCountry && !wantCallerPkg) {
                         return;
                     }
                     strings.clear();
@@ -437,6 +460,12 @@ final class NiceGalleryDexResolver {
                             && strings.contains(idxCountryKey)) {
                         out.setCountryCodeMethod = spec;
                     }
+                    if (wantCallerPkg
+                            && strings.contains(idxSspAppId)
+                            && strings.contains(idxPkgName)
+                            && strings.contains(idxSigningKey)) {
+                        findCallerPkgField(t, codeOff, idxPkgName, out);
+                    }
                 });
             }
         } catch (Throwable t) {
@@ -449,6 +478,95 @@ final class NiceGalleryDexResolver {
             writeCloudCoreCacheAtomic(cacheFile, apkStamp, out);
         }
         return out;
+    }
+
+    private static void findCallerPkgField(
+            DexTables t, int codeOff, int idxPkgName, CloudCoreAnchors out) {
+        byte[] dex = t.dex;
+        int size = readU32(dex, codeOff + 12);
+        int base = codeOff + 16;
+        int pc = 0;
+        int pkgKeyReg = -1;
+        boolean awaitingGetStringResult = false;
+        int pkgValReg = -1;
+        while (pc < size) {
+            int unit = readU16(dex, base + pc * 2);
+            int op = unit & 0xFF;
+            if (unit == 0x0100) {
+                pc += 4 + readU16(dex, base + (pc + 1) * 2) * 2;
+                continue;
+            }
+            if (unit == 0x0200) {
+                pc += 2 + readU16(dex, base + (pc + 1) * 2) * 4;
+                continue;
+            }
+            if (unit == 0x0300) {
+                int width = readU16(dex, base + (pc + 1) * 2);
+                int count = readU32(dex, base + (pc + 2) * 2);
+                pc += 4 + (width * count + 1) / 2;
+                continue;
+            }
+            if (op == 0x1A || op == 0x1B) {
+                int reg = (unit >> 8) & 0xFF;
+                int strIdx = op == 0x1A
+                        ? readU16(dex, base + (pc + 1) * 2)
+                        : readU32(dex, base + (pc + 1) * 2);
+                if (strIdx == idxPkgName) {
+                    pkgKeyReg = reg;
+                    awaitingGetStringResult = false;
+                } else {
+                    if (reg == pkgKeyReg) {
+                        pkgKeyReg = -1;
+                        awaitingGetStringResult = false;
+                    }
+                    if (reg == pkgValReg) {
+                        pkgValReg = -1;
+                    }
+                }
+            } else if ((op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78)) {
+                if (pkgKeyReg >= 0 && !awaitingGetStringResult) {
+                    String[] sig = t.signature(readU16(dex, base + (pc + 1) * 2));
+                    if (sig != null
+                            && "getString".equals(sig[0])
+                            && "Ljava/lang/String;".equals(sig[1])) {
+                        awaitingGetStringResult = true;
+                        pkgKeyReg = -1;
+                    }
+                }
+            } else if (op == 0x0C) {
+                int reg = (unit >> 8) & 0xFF;
+                if (awaitingGetStringResult) {
+                    pkgValReg = reg;
+                    awaitingGetStringResult = false;
+                } else if (reg == pkgValReg) {
+                    pkgValReg = -1;
+                }
+                if (reg == pkgKeyReg) {
+                    pkgKeyReg = -1;
+                }
+            } else if (op == 0x5B && pkgValReg >= 0) {
+                int srcReg = (unit >> 8) & 0x0F;
+                if (srcReg == pkgValReg) {
+                    String[] f = t.field(readU16(dex, base + (pc + 1) * 2));
+                    if (f != null
+                            && "Ljava/lang/String;".equals(f[2])
+                            && !f[0].startsWith("Landroid/")) {
+                        out.callerMetaClass = descriptorToJavaName(f[0]);
+                        out.callerPkgField = f[1];
+                        return;
+                    }
+                }
+            } else if ((op >= 0x52 && op <= 0x58) || (op >= 0x60 && op <= 0x66)) {
+                int dstReg = (unit >> 8) & 0x0F;
+                if (dstReg == pkgValReg) {
+                    pkgValReg = -1;
+                }
+                if (dstReg == pkgKeyReg) {
+                    pkgKeyReg = -1;
+                }
+            }
+            pc += dalvikOpWidth(op);
+        }
     }
 
     private static int countParams(String paramsDesc) {
@@ -716,6 +834,8 @@ final class NiceGalleryDexResolver {
         final int typeIdsOff;
         final int protoIdsSize;
         final int protoIdsOff;
+        final int fieldIdsSize;
+        final int fieldIdsOff;
         final int methodIdsSize;
         final int methodIdsOff;
         final int classDefsSize;
@@ -730,10 +850,30 @@ final class NiceGalleryDexResolver {
             typeIdsOff = readU32(dex, 68);
             protoIdsSize = readU32(dex, 72);
             protoIdsOff = readU32(dex, 76);
+            fieldIdsSize = readU32(dex, 80);
+            fieldIdsOff = readU32(dex, 84);
             methodIdsSize = readU32(dex, 88);
             methodIdsOff = readU32(dex, 92);
             classDefsSize = readU32(dex, 96);
             classDefsOff = readU32(dex, 100);
+        }
+
+        /** Returns {class descriptor, field name, field type descriptor}. */
+        String[] field(int fieldIdx) {
+            if (fieldIdx < 0 || fieldIdx >= fieldIdsSize) {
+                return null;
+            }
+            int off = fieldIdsOff + fieldIdx * 8;
+            if (off + 8 > dex.length) {
+                return null;
+            }
+            String cls = type(readU16(dex, off));
+            String fieldType = type(readU16(dex, off + 2));
+            String name = readStringById(dex, stringIdsSize, stringIdsOff, readU32(dex, off + 4));
+            if (cls == null || fieldType == null || name == null) {
+                return null;
+            }
+            return new String[] {cls, name, fieldType};
         }
 
         int findString(String value) {

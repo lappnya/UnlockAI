@@ -53,6 +53,8 @@ public final class NiceGalleryCloudCoreHook {
 
     private static final String STATE_PREFS = "unlockai_nicegallery";
     private static final String STATE_GLOBAL_STYLES = "global_styles";
+    private static final String STATE_SKETCHBOOK_GLOBAL_STYLES = "sketchbook_global_styles";
+    private static final String PKG_SKETCHBOOK = "com.samsung.android.app.sketchbook";
 
     private static final long SYNC_TIMEOUT_MS = 2_000L;
     private static final long SYNC_TTL_MS = 5_000L;
@@ -62,6 +64,7 @@ public final class NiceGalleryCloudCoreHook {
 
     private static volatile String sChosenRegion = null;
     private static volatile Boolean sGlobalStyles = null;
+    private static volatile Boolean sSketchbookGlobalStyles = null;
     private static volatile Boolean sConfigGlobalStyles = null;
     private static volatile boolean sRemoveVisibleWatermark = false;
     private static volatile String sRegion = STOCK_REGION;
@@ -69,9 +72,14 @@ public final class NiceGalleryCloudCoreHook {
     private static volatile Context sContext = null;
     private static volatile String sLastEndpoint = null;
     private static volatile Field sConfigServerField = null;
+    private static volatile String sCallerMetaClassName = "";
+    private static volatile String sCallerPkgFieldName = "";
+    private static volatile Field sCallerMetaField = null;
+    private static volatile Field sCallerPkgField = null;
     private static volatile String sStockConfigServer = null;
     private static volatile String sLoggedEndpoint = null;
     private static volatile String sLoggedConfigRewrite = null;
+    private static volatile String sLoggedCallerRoute = null;
 
     private NiceGalleryCloudCoreHook() {
     }
@@ -92,6 +100,8 @@ public final class NiceGalleryCloudCoreHook {
                 return;
             }
             ClassLoader cl = lpparam.classLoader;
+            sCallerMetaClassName = anchors.callerMetaClass;
+            sCallerPkgFieldName = anchors.callerPkgField;
             Class<?> props = XposedHelpers.findClass(CLASS_SEM_SYS_PROPS, cl);
             Class<?> provider = XposedHelpers.findClass(NiceGalleryLink.CLOUD_CORE_PROVIDER, cl);
 
@@ -128,9 +138,26 @@ public final class NiceGalleryCloudCoreHook {
                         try {
                             Context ctx = (Context) param.args[0];
                             sContext = ctx;
-                            boolean globalStyles = usesGlobalStyles(ctx);
-                            if (globalStyles) {
+                            String callerPkg = resolveCallerPackage(param.thisObject);
+                            boolean globalStyles;
+                            if (PKG_SKETCHBOOK.equals(callerPkg)) {
                                 syncIfStale(ctx);
+                                globalStyles =
+                                        sConfigGlobalStyles != null
+                                                ? sConfigGlobalStyles
+                                                : usesSketchbookGlobalStyles(ctx);
+                                rememberSketchbookStyles(ctx, globalStyles);
+                            } else {
+                                globalStyles = usesGlobalStyles(ctx);
+                                if (globalStyles) {
+                                    syncIfStale(ctx);
+                                }
+                            }
+                            String routeKey = (callerPkg.isEmpty() ? "<unknown>" : callerPkg)
+                                    + ":" + (globalStyles ? "global" : "stock");
+                            if (!routeKey.equals(sLoggedCallerRoute)) {
+                                sLoggedCallerRoute = routeKey;
+                                HookEntry.logI("NiceGalleryCloudCoreHook: route " + routeKey);
                             }
                             prepareEndpointCache(ctx, globalStyles);
                         } catch (Throwable t) {
@@ -349,6 +376,49 @@ public final class NiceGalleryCloudCoreHook {
         }
     }
 
+    private static String resolveCallerPackage(Object requester) {
+        if (requester == null
+                || sCallerMetaClassName.isEmpty()
+                || sCallerPkgFieldName.isEmpty()) {
+            return "";
+        }
+        try {
+            Field metaField = sCallerMetaField;
+            if (metaField == null || metaField.getDeclaringClass() != requester.getClass()) {
+                for (Field f : requester.getClass().getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers()) || f.getType().isPrimitive()) {
+                        continue;
+                    }
+                    f.setAccessible(true);
+                    Object candidate = f.get(requester);
+                    if (candidate != null
+                            && sCallerMetaClassName.equals(candidate.getClass().getName())) {
+                        metaField = f;
+                        sCallerMetaField = f;
+                        break;
+                    }
+                }
+            }
+            if (metaField == null) {
+                return "";
+            }
+            Object meta = metaField.get(requester);
+            if (meta == null || !sCallerMetaClassName.equals(meta.getClass().getName())) {
+                return "";
+            }
+            Field pkgField = sCallerPkgField;
+            if (pkgField == null || pkgField.getDeclaringClass() != meta.getClass()) {
+                pkgField = meta.getClass().getDeclaredField(sCallerPkgFieldName);
+                pkgField.setAccessible(true);
+                sCallerPkgField = pkgField;
+            }
+            Object raw = pkgField.get(meta);
+            return raw instanceof String ? ((String) raw).trim() : "";
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     private static Field resolveConfigServerField(Object target) {
         Field cached = sConfigServerField;
         if (cached != null) {
@@ -446,8 +516,8 @@ public final class NiceGalleryCloudCoreHook {
                             boolean globalStyles =
                                     sConfigGlobalStyles != null
                                             ? sConfigGlobalStyles
-                                            : usesGlobalStyles(ctx);
-                            rememberStyles(ctx, globalStyles);
+                                            : usesSketchbookGlobalStyles(ctx);
+                            rememberSketchbookStyles(ctx, globalStyles);
                             param.setResult(
                                     NiceGalleryLink.encodeSketchbookState(
                                             globalStyles, sRemoveVisibleWatermark));
@@ -490,6 +560,32 @@ public final class NiceGalleryCloudCoreHook {
             globalStyles = ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
                     .getBoolean(STATE_GLOBAL_STYLES, false);
             sGlobalStyles = globalStyles;
+        }
+        return globalStyles;
+    }
+
+    /** Kept separately from Photo Editor so live SketchBook toggles never override a latched editor. */
+    private static void rememberSketchbookStyles(Context ctx, boolean globalStyles) {
+        if (usesSketchbookGlobalStyles(ctx) == globalStyles) {
+            return;
+        }
+        sSketchbookGlobalStyles = globalStyles;
+        ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(STATE_SKETCHBOOK_GLOBAL_STYLES, globalStyles)
+                .commit();
+        HookEntry.logI(
+                "NiceGalleryCloudCoreHook: sketchbook uses "
+                        + (globalStyles ? "global" : "stock")
+                        + " styles");
+    }
+
+    private static boolean usesSketchbookGlobalStyles(Context ctx) {
+        Boolean globalStyles = sSketchbookGlobalStyles;
+        if (globalStyles == null) {
+            globalStyles = ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(STATE_SKETCHBOOK_GLOBAL_STYLES, false);
+            sSketchbookGlobalStyles = globalStyles;
         }
         return globalStyles;
     }

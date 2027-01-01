@@ -774,7 +774,7 @@ public final class SketchbookHook {
     }
 
     private static boolean shouldRemoveVisibleWatermark() {
-        return sRemoveVisibleWatermark && !Boolean.FALSE.equals(sCloudCoreConfirmed);
+        return sRemoveVisibleWatermark && Boolean.TRUE.equals(sCloudCoreConfirmed);
     }
 
     private static void hookVisibleWatermark(ClassLoader cl) {
