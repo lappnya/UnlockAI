@@ -11,7 +11,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.concurrent.Executor;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -23,11 +23,26 @@ import org.json.JSONObject;
  * listed here leave the process, so nothing about the picture can slip through.
  */
 final class NiceGalleryConnection {
+    static final String KIND_EDIT = "edit";
+    static final String KIND_STYLES = "styles";
+    static final String KIND_STUDIO = "studio";
+
     private static final Uri CONFIG_URI =
             Uri.parse("content://com.lapp.unlockai.config/nicegallery");
     private static final String METHOD_REPORT = "report_nicegallery_connection";
+    private static final String KEY_KIND = "nicegallery_kind";
     private static final String KEY_SERVER = "nicegallery_server";
     private static final String KEY_DETAIL = "nicegallery_detail";
+
+    static final class Target {
+        final String kind;
+        final String server;
+
+        Target(String kind, String server) {
+            this.kind = kind;
+            this.server = server;
+        }
+    }
     private static final String STEPS = "result";
     private static final String[] FIELDS = {
             "task", "provider", "model", "modelVersion", "promptVersion", "modelLatency",
@@ -55,7 +70,7 @@ final class NiceGalleryConnection {
                                     param.args != null && param.args.length > 0
                                             ? param.args[0]
                                             : null;
-                            onReplyJson(raw, context, server, executor);
+                            onReplyJson(raw, context, KIND_EDIT, server.get(), executor);
                         }
                     });
             HookEntry.logI("NiceGalleryConnection: hooked PhotoEditor LogServerLog.parseLog");
@@ -68,8 +83,7 @@ final class NiceGalleryConnection {
             XC_LoadPackage.LoadPackageParam lpparam,
             String spec,
             Supplier<Context> context,
-            Supplier<String> server,
-            Predicate<Object> relevant,
+            Function<Object, Target> targetResolver,
             Executor executor) {
         try {
             if (spec == null || spec.isEmpty()) {
@@ -137,8 +151,11 @@ final class NiceGalleryConnection {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (param.getThrowable() != null
-                                    || !relevant.test(param.thisObject)) {
+                            if (param.getThrowable() != null) {
+                                return;
+                            }
+                            Target target = targetResolver.apply(param.thisObject);
+                            if (target == null || target.server == null || target.server.isEmpty()) {
                                 return;
                             }
                             try {
@@ -146,7 +163,7 @@ final class NiceGalleryConnection {
                                 Object extractor = finalExtractorField.get(param.thisObject);
                                 if (response != null && extractor != null) {
                                     Object raw = finalExtractorMethod.invoke(extractor, response);
-                                    onReplyJson(raw, context, server, executor);
+                                    onReplyJson(raw, context, target.kind, target.server, executor);
                                 }
                             } catch (Throwable ignored) {
                             }
@@ -175,19 +192,22 @@ final class NiceGalleryConnection {
     }
 
     private static void onReplyJson(
-            Object raw, Supplier<Context> context, Supplier<String> server, Executor executor) {
+            Object raw,
+            Supplier<Context> context,
+            String kind,
+            String server,
+            Executor executor) {
         if (!isReply(raw)) {
             return;
         }
         Context ctx = context.get();
-        String name = server.get();
-        if (ctx == null || name == null || name.isEmpty()) {
+        if (ctx == null || server == null || server.isEmpty()) {
             return;
         }
         try {
             JSONObject reply = new JSONObject((String) raw);
             String detail = detailOf(reply);
-            executor.execute(() -> report(ctx, name, detail));
+            executor.execute(() -> report(ctx, kind, server, detail));
         } catch (JSONException ignored) {
         }
     }
@@ -227,9 +247,10 @@ final class NiceGalleryConnection {
         return copy;
     }
 
-    private static void report(Context ctx, String server, String detail) {
+    private static void report(Context ctx, String kind, String server, String detail) {
         try {
             Bundle extras = new Bundle();
+            extras.putString(KEY_KIND, kind);
             extras.putString(KEY_SERVER, server);
             extras.putString(KEY_DETAIL, detail);
             ctx.getContentResolver().call(CONFIG_URI, METHOD_REPORT, null, extras);

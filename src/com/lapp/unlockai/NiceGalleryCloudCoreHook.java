@@ -91,7 +91,19 @@ public final class NiceGalleryCloudCoreHook {
     /** The service keeps the endpoint of the current request in one shared field. */
     private static final ReentrantLock START_LOCK = new ReentrantLock();
     private static final ThreadLocal<Start> STARTING = new ThreadLocal<>();
-    private static final List<WeakReference<Object>> EDITOR_REQUESTS = new ArrayList<>();
+    private static final int MAX_TRACKED_REQUESTS = 64;
+    private static final List<TrackedRequest> TRACKED_REQUESTS = new ArrayList<>();
+
+    private static final class TrackedRequest {
+        final WeakReference<Object> request;
+        final String kind;
+        volatile String endpoint;
+
+        TrackedRequest(Object request, String kind) {
+            this.request = new WeakReference<>(request);
+            this.kind = kind;
+        }
+    }
     /** The numbers of the latest requests for a style from China. */
     private static final Set<Long> CHINA_REQUESTS = new LinkedHashSet<>();
     private static final ThreadLocal<Boolean> CHINA_ARRIVING = new ThreadLocal<>();
@@ -105,7 +117,6 @@ public final class NiceGalleryCloudCoreHook {
     private static volatile int sChosenStudioSwitches = NiceGalleryLink.STUDIO_UNKNOWN;
     private static volatile long sSyncedAtMs = 0L;
     private static volatile Context sContext = null;
-    private static volatile String sLastEndpoint = null;
     private static volatile Field sConfigServerField = null;
     private static volatile String sCallerMetaClassName = "";
     private static volatile String sCallerPkgFieldName = "";
@@ -155,8 +166,7 @@ public final class NiceGalleryCloudCoreHook {
                     lpparam,
                     anchors.replyParser,
                     () -> sContext,
-                    () -> sLastEndpoint,
-                    NiceGalleryCloudCoreHook::isEditorReply,
+                    NiceGalleryCloudCoreHook::resolveReplyTarget,
                     SYNC_EXECUTOR);
             HookEntry.logI("NiceGalleryCloudCoreHook: installed (source-level)");
         } catch (Throwable t) {
@@ -190,9 +200,10 @@ public final class NiceGalleryCloudCoreHook {
                                 caller = callerOf(ctx, param.thisObject);
                             }
                             start.editor = EDITOR_PACKAGE.equals(caller);
+                            start.studio = !start.editor && STUDIO_PACKAGE.equals(caller);
                             boolean redirect = start.editor
                                     ? globalStyles
-                                    : globalStudio && STUDIO_PACKAGE.equals(caller);
+                                    : globalStudio && start.studio;
                             if (redirect && param.args.length > 1
                                     && isChinaRequest(param.args[1])) {
                                 redirect = false;
@@ -218,10 +229,16 @@ public final class NiceGalleryCloudCoreHook {
                                 param.args[0] = ctx;
                                 start.region = chosenRegion(ctx);
                             }
-                            prepareEndpointCache(ctx, start);
-                            if (start.editor && param.args.length > 1) {
-                                rememberEditorRequest(param.args[1]);
+                            if ((start.editor || start.studio)
+                                    && param.args.length > 1
+                                    && param.args[1] != null) {
+                                start.tracked = rememberTrackedRequest(
+                                        param.args[1],
+                                        start.editor
+                                                ? NiceGalleryConnection.KIND_STYLES
+                                                : NiceGalleryConnection.KIND_STUDIO);
                             }
+                            prepareEndpointCache(ctx, start);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                         } catch (Throwable t) {
@@ -411,8 +428,9 @@ public final class NiceGalleryCloudCoreHook {
                                 if (!rewritten.equals(orig)) {
                                     endpointField.set(result, rewritten);
                                 }
-                                if (isEditorStarting()) {
-                                    sLastEndpoint = rewritten;
+                                Start start = STARTING.get();
+                                if (start != null && start.tracked != null) {
+                                    start.tracked.endpoint = rewritten;
                                 }
                                 Context ctx = sContext;
                                 if (ctx != null) {
@@ -433,8 +451,11 @@ public final class NiceGalleryCloudCoreHook {
                                                     + region
                                                     + ")");
                                 }
-                            } else if (isEditorStarting()) {
-                                sLastEndpoint = orig;
+                            } else {
+                                Start start = STARTING.get();
+                                if (start != null && start.tracked != null) {
+                                    start.tracked.endpoint = orig;
+                                }
                             }
                         } catch (Throwable t) {
                             HookEntry.logE(
@@ -522,8 +543,8 @@ public final class NiceGalleryCloudCoreHook {
                                     + cached
                                     + ", back to stock");
                 }
-                if (start.editor) {
-                    sLastEndpoint = stock.isEmpty() ? null : stock;
+                if (start.tracked != null) {
+                    start.tracked.endpoint = stock.isEmpty() ? null : stock;
                 }
                 return;
             }
@@ -546,8 +567,8 @@ public final class NiceGalleryCloudCoreHook {
             } else if (!cached.isEmpty() && !region.equals(cachedRegion)) {
                 prefs.edit().putString(PREF_REGION, region).apply();
             }
-            if (start.editor) {
-                sLastEndpoint = cached.isEmpty() ? null : cached;
+            if (start.tracked != null) {
+                start.tracked.endpoint = cached.isEmpty() ? null : cached;
             }
         }
     }
@@ -598,10 +619,12 @@ public final class NiceGalleryCloudCoreHook {
     /** What applies to the request that a thread is sending right now. */
     private static final class Start {
         boolean editor;
+        boolean studio;
         boolean locked;
         String region = STOCK_REGION;
         /** The address to put back after the lookup, or null if it was not replaced. */
         String configServer;
+        TrackedRequest tracked;
     }
 
     /** Gives a redirected request another file for its endpoint. */
@@ -620,11 +643,6 @@ public final class NiceGalleryCloudCoreHook {
     private static String startingRegion() {
         Start start = STARTING.get();
         return start == null ? STOCK_REGION : start.region;
-    }
-
-    private static boolean isEditorStarting() {
-        Start start = STARTING.get();
-        return start != null && start.editor;
     }
 
     /**
@@ -679,16 +697,21 @@ public final class NiceGalleryCloudCoreHook {
         }
     }
 
-    private static void rememberEditorRequest(Object request) {
-        synchronized (EDITOR_REQUESTS) {
-            EDITOR_REQUESTS.removeIf(known -> known.get() == null);
-            EDITOR_REQUESTS.add(new WeakReference<>(request));
+    private static TrackedRequest rememberTrackedRequest(Object request, String kind) {
+        TrackedRequest tracked = new TrackedRequest(request, kind);
+        synchronized (TRACKED_REQUESTS) {
+            TRACKED_REQUESTS.removeIf(known -> known.request.get() == null);
+            while (TRACKED_REQUESTS.size() >= MAX_TRACKED_REQUESTS) {
+                TRACKED_REQUESTS.remove(0);
+            }
+            TRACKED_REQUESTS.add(tracked);
         }
+        return tracked;
     }
 
-    /** Whether a reply parser holds a request that came from the editor. */
-    private static boolean isEditorReply(Object parser) {
-        synchronized (EDITOR_REQUESTS) {
+    /** Resolves caller kind and endpoint for a reply parser holding a tracked request. */
+    private static NiceGalleryConnection.Target resolveReplyTarget(Object parser) {
+        synchronized (TRACKED_REQUESTS) {
             for (Field field : parser.getClass().getDeclaredFields()) {
                 if (Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) {
                     continue;
@@ -696,16 +719,22 @@ public final class NiceGalleryCloudCoreHook {
                 try {
                     field.setAccessible(true);
                     Object value = field.get(parser);
-                    for (WeakReference<Object> known : EDITOR_REQUESTS) {
-                        if (value != null && known.get() == value) {
-                            return true;
+                    if (value == null) {
+                        continue;
+                    }
+                    for (TrackedRequest known : TRACKED_REQUESTS) {
+                        if (known.request.get() == value) {
+                            String endpoint = known.endpoint;
+                            return endpoint == null || endpoint.isEmpty()
+                                    ? null
+                                    : new NiceGalleryConnection.Target(known.kind, endpoint);
                         }
                     }
                 } catch (IllegalAccessException ignored) {
                 }
             }
         }
-        return false;
+        return null;
     }
 
     /** The service compares this address with the saved one, for the requests of all apps. */

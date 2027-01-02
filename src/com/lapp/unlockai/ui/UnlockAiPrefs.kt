@@ -657,29 +657,42 @@ object UnlockAiPrefs {
         notifyNiceGalleryConfigChanged(context)
     }
 
-    /** Keeps which server answered last, apart for the styles and the other editing tools. */
+    const val NICEGALLERY_KIND_EDIT = "edit"
+    const val NICEGALLERY_KIND_STYLES = "styles"
+    const val NICEGALLERY_KIND_STUDIO = "studio"
+
+    private fun sanitizeNiceGalleryKind(kind: String): String {
+        return when (kind) {
+            NICEGALLERY_KIND_STYLES -> NICEGALLERY_KIND_STYLES
+            NICEGALLERY_KIND_STUDIO -> NICEGALLERY_KIND_STUDIO
+            else -> NICEGALLERY_KIND_EDIT
+        }
+    }
+
+    /** Keeps which server answered last, apart for editing tools, styles, and Creative Studio. */
     fun recordNiceGalleryConnection(
         context: Context,
-        styles: Boolean,
+        kind: String,
         server: String,
         detail: String
     ) {
-        val kind = if (styles) "styles" else "edit"
+        val safeKind = sanitizeNiceGalleryKind(kind)
         prefs(context).edit()
-            .putString(KEY_NICEGALLERY_LAST_SERVER + kind, server)
-            .putLong(KEY_NICEGALLERY_LAST_TIME + kind, System.currentTimeMillis())
-            .putString(KEY_NICEGALLERY_LAST_DETAIL + kind, detail)
+            .putString(KEY_NICEGALLERY_LAST_SERVER + safeKind, server)
+            .putLong(KEY_NICEGALLERY_LAST_TIME + safeKind, System.currentTimeMillis())
+            .putString(KEY_NICEGALLERY_LAST_DETAIL + safeKind, detail)
             .apply()
     }
 
     /** The latest reply, or null before the first one. */
-    fun getNiceGalleryConnection(context: Context, styles: Boolean): NiceGalleryConnectionRecord? {
-        val kind = if (styles) "styles" else "edit"
-        val server = prefs(context).getString(KEY_NICEGALLERY_LAST_SERVER + kind, null) ?: return null
+    fun getNiceGalleryConnection(context: Context, kind: String): NiceGalleryConnectionRecord? {
+        val safeKind = sanitizeNiceGalleryKind(kind)
+        val server =
+            prefs(context).getString(KEY_NICEGALLERY_LAST_SERVER + safeKind, null) ?: return null
         return NiceGalleryConnectionRecord(
             server = server,
-            time = prefs(context).getLong(KEY_NICEGALLERY_LAST_TIME + kind, 0L),
-            detail = prefs(context).getString(KEY_NICEGALLERY_LAST_DETAIL + kind, null).orEmpty()
+            time = prefs(context).getLong(KEY_NICEGALLERY_LAST_TIME + safeKind, 0L),
+            detail = prefs(context).getString(KEY_NICEGALLERY_LAST_DETAIL + safeKind, null).orEmpty()
         )
     }
 

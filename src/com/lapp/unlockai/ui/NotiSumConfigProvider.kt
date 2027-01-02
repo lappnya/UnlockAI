@@ -128,9 +128,17 @@ class NotiSumConfigProvider : ContentProvider() {
                 val server = extras?.getString(KEY_NICEGALLERY_SERVER)
                 if (!server.isNullOrBlank() && UnlockAiPrefs.isNiceGalleryEnabled(ctx)) {
                     val callers = ctx.packageManager.getPackagesForUid(Binder.getCallingUid())
+                    val fromCloudCore = callers?.contains(PACKAGE_CLOUD_CORE) == true
+                    val requestedKind = extras.getString(KEY_NICEGALLERY_KIND)?.trim()
+                    val kind = when {
+                        !fromCloudCore -> UnlockAiPrefs.NICEGALLERY_KIND_EDIT
+                        requestedKind == UnlockAiPrefs.NICEGALLERY_KIND_STUDIO ->
+                            UnlockAiPrefs.NICEGALLERY_KIND_STUDIO
+                        else -> UnlockAiPrefs.NICEGALLERY_KIND_STYLES
+                    }
                     UnlockAiPrefs.recordNiceGalleryConnection(
                         ctx,
-                        styles = callers?.contains(PACKAGE_CLOUD_CORE) == true,
+                        kind = kind,
                         server = server.take(100),
                         detail = extras.getString(KEY_NICEGALLERY_DETAIL).orEmpty().take(4000)
                     )
@@ -378,6 +386,7 @@ class NotiSumConfigProvider : ContentProvider() {
         const val KEY_NICEGALLERY_GLOBAL_STUDIO = "nicegallery_global_studio"
         const val KEY_NICEGALLERY_STUDIO_HIDE_MARK = "nicegallery_studio_hide_mark"
         const val KEY_KEEP_CHINA_ONLY = "keep_china_only"
+        const val KEY_NICEGALLERY_KIND = "nicegallery_kind"
         const val KEY_NICEGALLERY_SERVER = "nicegallery_server"
         const val KEY_NICEGALLERY_DETAIL = "nicegallery_detail"
         const val KEY_REQUIRE_SCREEN_OFF = "require_screen_off"

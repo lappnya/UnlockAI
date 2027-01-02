@@ -54,11 +54,13 @@ public final class CreativeStudioHook {
     private static final String SEEDS = TARGET_PACKAGE + ".template.seed.";
     private static final String MARKS = TARGET_PACKAGE + ".common.utils.watermark.";
 
-    /** The app keeps its styles here and reads them back at the next start. */
-    private static final String STYLE_DATABASE = "style.db";
-    private static final String OWN_STYLE_DATABASE = "unlockai_style.db";
-    /** With the styles from China. */
-    private static final String MIXED_STYLE_DATABASE = "unlockai_style_mixed.db";
+    private static final String STYLE_CONTAINER = CONTAINERS + "StyleContainer";
+    private static final String KEY_DB_MODE_IMAGE = "db_mode_image";
+    private static final String KEY_DB_MODE_STICKER = "db_mode_sticker";
+    private static final int MODE_UNSET = -1;
+    private static final int MODE_STOCK = 0;
+    private static final int MODE_GLOBAL = 1;
+    private static final int MODE_GLOBAL_MIXED = 2;
 
     /** All picture styles from China have a name that begins like this. */
     private static final String CHINA_NAME = "bd_";
@@ -68,7 +70,6 @@ public final class CreativeStudioHook {
     };
 
     private static final String STATE_PREFS = "unlockai_studio";
-    private static final String STATE_SWITCHES = "switches";
     private static final long ANSWER_TIMEOUT_MS = 2_500L;
 
     private static final Map<String, String> GLOBAL_NAMES = globalNames();
@@ -171,14 +172,11 @@ public final class CreativeStudioHook {
         }
         synchronized (CreativeStudioHook.class) {
             if (sSwitches == null) {
-                SharedPreferences prefs =
-                        ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
-                int last = prefs.getInt(STATE_SWITCHES, 0);
                 if (answer == NiceGalleryLink.STUDIO_UNKNOWN) {
-                    HookEntry.logI("CreativeStudioHook: no answer, keeping " + last);
-                    answer = last;
-                } else if (answer != last) {
-                    prefs.edit().putInt(STATE_SWITCHES, answer).apply();
+                    HookEntry.logI(
+                            "CreativeStudioHook: Visual Cloud Core did not confirm,"
+                                    + " keeping stock styles and visible mark");
+                    answer = 0;
                 }
                 sSwitches = answer;
                 HookEntry.logI("CreativeStudioHook: this run uses "
@@ -225,8 +223,15 @@ public final class CreativeStudioHook {
             makers.add(container.getDeclaredConstructor(Context.class, repository));
             downloaded.add(only(container, "getDynamicStyleDTOsFromJSON"));
         }
-        Method databasePath = Class.forName("android.app.ContextImpl")
-                .getDeclaredMethod("getDatabasePath", String.class);
+        Class<?> baseContainer = Class.forName(STYLE_CONTAINER, false, cl);
+        Method containerInit = baseContainer.getDeclaredMethod("init");
+        Method loadFromDb = baseContainer.getDeclaredMethod("loadStylesFromDatabase");
+        Method getDefaults = baseContainer.getDeclaredMethod("getDefaultLocalStyleList");
+        Method setList = baseContainer.getDeclaredMethod("set_styleList", List.class);
+        Method saveToDb = baseContainer.getDeclaredMethod("saveStylesToDatabase", List.class);
+        getDefaults.setAccessible(true);
+        setList.setAccessible(true);
+        saveToDb.setAccessible(true);
 
         return () -> {
             XposedBridge.hookMethod(isChina, new XC_MethodHook() {
@@ -268,17 +273,71 @@ public final class CreativeStudioHook {
                     }
                 });
             }
-            XposedBridge.hookMethod(databasePath, new XC_MethodHook() {
+            XposedBridge.deoptimizeMethod(containerInit);
+            XposedBridge.hookMethod(loadFromDb, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (STYLE_DATABASE.equals(param.args[0])
-                            && has(NiceGalleryLink.STUDIO_GLOBAL)) {
-                        param.args[0] =
-                                keepsChinaOnly() ? MIXED_STYLE_DATABASE : OWN_STYLE_DATABASE;
+                    String key = dbModeKey(param.thisObject);
+                    Context ctx = sContext;
+                    if (key == null || ctx == null) {
+                        return;
+                    }
+                    int targetMode = currentStyleMode();
+                    SharedPreferences prefs =
+                            ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
+                    int previousMode = prefs.getInt(key, MODE_UNSET);
+                    if (previousMode == targetMode) {
+                        return;
+                    }
+                    try {
+                        Object defaults = getDefaults.invoke(param.thisObject);
+                        if (!(defaults instanceof List)) {
+                            return;
+                        }
+                        List<Object> list = new ArrayList<>((List<?>) defaults);
+                        setList.invoke(param.thisObject, list);
+                        saveToDb.invoke(param.thisObject, list);
+                        prefs.edit().putInt(key, targetMode).apply();
+                        HookEntry.logI(
+                                "CreativeStudioHook: refreshed "
+                                        + key
+                                        + " in stock style.db ("
+                                        + previousMode
+                                        + " -> "
+                                        + targetMode
+                                        + ", count="
+                                        + list.size()
+                                        + ")");
+                        param.setResult(null);
+                    } catch (Throwable t) {
+                        HookEntry.logE(
+                                "CreativeStudioHook: failed to refresh " + key + " in style.db",
+                                t);
                     }
                 }
             });
         };
+    }
+
+    private static int currentStyleMode() {
+        if (!has(NiceGalleryLink.STUDIO_GLOBAL)) {
+            return MODE_STOCK;
+        }
+        return keepsChinaOnly() ? MODE_GLOBAL_MIXED : MODE_GLOBAL;
+    }
+
+    private static String dbModeKey(Object container) {
+        if (container == null) {
+            return null;
+        }
+        String className = container.getClass().getName();
+        if (className.equals(CONTAINERS + "ImageStyleContainer")) {
+            return KEY_DB_MODE_IMAGE;
+        }
+        if (className.equals(CONTAINERS + "StickerStyleContainer")) {
+            return KEY_DB_MODE_STICKER;
+        }
+        return null;
     }
 
     private static boolean isPictureList(Object container) {

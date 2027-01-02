@@ -336,9 +336,15 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         }
     }
 
+    private val connectionKinds = listOf(
+        "修图" to UnlockAiPrefs.NICEGALLERY_KIND_EDIT,
+        "风格" to UnlockAiPrefs.NICEGALLERY_KIND_STYLES,
+        "创意工作室" to UnlockAiPrefs.NICEGALLERY_KIND_STUDIO
+    )
+
     private fun withLastConnection(ctx: Context, server: String): CharSequence {
-        val connections = listOf("修图" to false, "风格" to true).mapNotNull { (name, styles) ->
-            UnlockAiPrefs.getNiceGalleryConnection(ctx, styles)?.let {
+        val connections = connectionKinds.mapNotNull { (name, kind) ->
+            UnlockAiPrefs.getNiceGalleryConnection(ctx, kind)?.let {
                 "$name ${serverName(it.server)} ${formatConnectionTime(ctx, it.time)}"
             }
         }
@@ -353,8 +359,8 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
     }
 
     private fun showConnectionLog(ctx: Context) {
-        val log = listOf("修图" to false, "风格" to true).mapNotNull { (name, styles) ->
-            UnlockAiPrefs.getNiceGalleryConnection(ctx, styles)?.let {
+        val log = connectionKinds.mapNotNull { (name, kind) ->
+            UnlockAiPrefs.getNiceGalleryConnection(ctx, kind)?.let {
                 describeConnection(name, it.server, it.time, it.detail)
             }
         }.joinToString("\n\n").ifEmpty { "还没有连接记录" }
