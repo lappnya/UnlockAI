@@ -78,6 +78,7 @@ flowchart LR
     SS3 --> SS3a["EnqueueNotificationRunnable.init 放行非 msg 类别通知入队"]
     SS3 --> SS3b["NMS.checkSummarizable 与 NotiSummaryInput.from (兼容 9.0 二参 / 8.5 三参)"]
     SS3 --> SS3c["动态字数门槛、EXTRA_MESSAGES 逐条拦截词过滤与 NotificationHistoryManager 历史叠加"]
+    SS3 --> SS3d["isSummaryAllowedBySystemSettings 联动系统总开关与分应用摘要开关"]
     SS --> SS4["本地 / 云端 / 混合分流"]
     SS4 --> SS4a["requestAll 在 0s 与冷却分支前统一预过滤"]
     SS4 --> SS4b["Dispatch Lambda 兼容 R8 宽化字段, network/hybrid 异步代调 summarize_remote"]
@@ -101,6 +102,11 @@ flowchart LR
     UI --> UI4["折叠/展开自动切换摘要与原文, 主线程放开 maxLines >= 3"]
     UI --> UI5["summarizeIconAnimationStart (hookAllMethods 兼容单参/无参)"]
     UI --> UI6["星光动画去重: 精准比对正文, 替换前先 stopSparkleAnimationOnTextView 清理旧动画"]
+
+    NS --> ST["系统设置 com.android.settings · SettingsHook"]
+    ST --> ST1["精准恢复 Galaxy AI 与通知页的「通知协助 / 通知摘要」入口"]
+    ST --> ST2["在设置页追加「NotiSum 高级设置」直达入口 (含后台热启动 onNewIntent)"]
+    ST --> ST3["放行普通应用的分应用「摘要通知」开关 (排除系统固定排除包)"]
 ```
 
 ### 2. HealthIn（三星健康国际版功能解锁与 AI 扩展）
@@ -170,10 +176,11 @@ flowchart LR
     W2 --> W2d["四卡安全合并: 活动预测复制列表替换; 花粉双写 pollenIndex 与 indexList (66/67/68); 洞察 copy$default 浅拷贝并重排 order"]
     W2 --> W2e["非阻塞高清雷达 (WeatherRadarTuner): 入库 0ms 补 apiKey 并读内存/7 天盘缓存; 未命中后台防重异步 HEAD 探活 (异常仅 10m 冷却)"]
 
-    WG --> W3["dressroom (仅主进程) 与 wallpaper.live · WeatherWallpaperHook + DressRoomDexResolver"]
+    WG --> W3["dressroom (主进程与 :search) 与 wallpaper.live · WeatherWallpaperHook + DressRoomDexResolver"]
     W3 --> W3a["接入共享 WeatherGoConfig; 两进程 SemFloatingFeature.getString 为 WALLPAPER_STYLE 追加 ,GENWEATHER"]
     W3 --> W3b["DressRoom 仅在天气壁纸开关开启时懒加载 DEX 解析 (关开关零扫描), 找齐即早停、异常不写空缓存"]
     W3 --> W3c["仅放行 FEATURE_WALLPAPER / FEATURE_DOWNLOAD 与跳过 visionlvm 下载弹窗 (不支持 AI 照片重绘)"]
+    W3 --> W3d["SettingsDynamicMenuProvider / AdvancedIntelligenceActivity 期间拦截 CscFeature 恢复 Galaxy AI「天气壁纸」入口"]
 ```
 
 ### 5. NiceGallery（图片编辑器和创意工作室的外版 AI 与去可见水印）
@@ -239,6 +246,23 @@ flowchart LR
     WU --> W3["安全边界"]
     W3 --> W3a["按类型与签名唯一匹配, 任一接入点缺失或不唯一则整体不启用并写日志"]
     W3 --> W3b["不改服务保存的服务器地址, 不影响其他应用; 记录只含服务器、供应商代号与耗时, 不含文字"]
+```
+
+### 7. GoodNudge（Now Nudge 本地化增强）
+
+```mermaid
+flowchart LR
+    GN["GoodNudge 增强模块"]
+
+    GN --> GS["SmartSuggestions (主进程与 :moneta) · GoodNudgeHook"]
+    GS --> GS1["经 New XSharedPreferences 同步 goodnudge_prefs (未加载配置按 3s 退避节流)"]
+    GS --> GS2["放行表单自动填充建议与「个人数据」入口, 修复国行 PDE 回忆语言判断 (zh/en)"]
+    GS --> GS3["QQ 聊天推荐 (零注入 QQ): 复制允许列表追加 QQ, 可单独关闭「生成聊天回复」跳过端侧回复模型"]
+
+    GN --> NSS["android (system_server) · SystemServerHook"]
+    NSS --> NSS1["ContentObserver 与解锁广播后台同步 /goodnudge 配置"]
+    NSS --> NSS2["动态增删 mNotificationNudgeAllowedPackageList 中的微信与 QQ (零注入第三方应用)"]
+    NSS --> NSS3["系统总开关开启且未手动关闭时绕过云控拦阻返回 isNotificationNudgeEnabled = true"]
 ```
 
 ---
