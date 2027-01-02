@@ -2,10 +2,7 @@ package com.lapp.unlockai.ui
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
@@ -36,7 +33,6 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
     private lateinit var unlockChatRecommendPref: SeslSwitchPreferenceScreen
     private lateinit var unlockNotificationNudgePref: SwitchPreferenceCompat
     private lateinit var restorePersonalDataPref: SwitchPreferenceCompat
-    private lateinit var openNudgeSettingsPref: Preference
     private lateinit var openAppInfoPref: Preference
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
@@ -108,27 +104,14 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
 
         screen.addPreference(InsetPreferenceCategory(ctx))
 
-        openNudgeSettingsPref = Preference(ctx).apply {
-            key = "goodnudge_open_nudge_settings"
-            title = "打开 Now Nudge 设置"
+        openAppInfoPref = Preference(ctx).apply {
+            key = "goodnudge_open_app_info"
+            title = "管理应用信息"
             isIconSpaceReserved = false
             isPersistent = false
             seslSetSummaryColor(accentColor)
             setOnPreferenceClickListener {
-                openNowNudgeSettings(ctx)
-                true
-            }
-        }
-        screen.addPreference(openNudgeSettingsPref)
-
-        openAppInfoPref = Preference(ctx).apply {
-            key = "goodnudge_open_app_info"
-            title = "管理三星智能建议应用信息"
-            summary = "快速前往应用信息页执行强行停止，使新开关立即生效"
-            isIconSpaceReserved = false
-            isPersistent = false
-            setOnPreferenceClickListener {
-                openAppInfo(ctx, showFallbackToast = false)
+                ctx.openAppDetails(PKG_SMART_SUGGESTIONS)
                 true
             }
         }
@@ -179,48 +162,33 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
             pendingRestorePersonalData ?: UnlockAiPrefs.isGoodNudgeRestorePersonalDataEnabled(ctx)
 
         unlockAutofillPref.isChecked = unlockAutofill
-        unlockAutofillPref.summary = if (unlockAutofill) {
-            "放行国行地区封锁，在第三方应用表单中触发 Now Nudge 填充建议"
-        } else {
-            "已暂停，保持国行原厂关闭状态"
-        }
+        unlockAutofillPref.summary = null
 
         unlockChatRecommendPref.isChecked = unlockChatRecommend
         unlockChatRecommendPref.summary = if (!unlockChatRecommend) {
-            "已暂停，不抓取第三方聊天窗口"
+            "已关闭"
         } else {
             val appLabels = GoodNudgeChatRecommendActivity.formatEnabledAppLabels(chatApps)
             if (appLabels.isEmpty()) {
-                "已开启 · 尚未选择启用应用"
+                "未选择应用"
+            } else if (chatSmartReply) {
+                appLabels
             } else {
-                val replyStatus = if (chatSmartReply) {
-                    "已开启生成聊天回复"
-                } else {
-                    "仅保留行动建议（跳过回复模型）"
-                }
-                "已启用：$appLabels · $replyStatus"
+                "$appLabels · 仅行动建议"
             }
         }
 
         unlockNotificationNudgePref.isChecked = unlockNotificationNudge
-        unlockNotificationNudgePref.summary = if (unlockNotificationNudge) {
-            "在系统通知服务中放行微信与 QQ 通知（零注入），下拉展开通知触发 Now Nudge（需软重启生效）"
-        } else {
-            "已暂停，恢复系统原厂通知栏 Nudge 白名单"
-        }
+        unlockNotificationNudgePref.summary = null
 
         restorePersonalDataPref.isChecked = restorePersonalData
-        restorePersonalDataPref.summary = if (restorePersonalData) {
-            "在 Now Nudge 回忆设置中显示被国行隐藏的个人数据管理入口"
-        } else {
-            "已暂停，保持国行原厂隐藏状态"
-        }
+        restorePersonalDataPref.summary = null
 
         val installedVersion = resolveSmartSuggestionsVersion(ctx)
-        openNudgeSettingsPref.summary = if (installedVersion != null) {
-            "已检测到三星智能建议 v$installedVersion · 点击前往系统 Now Nudge 设置"
+        openAppInfoPref.summary = if (installedVersion != null) {
+            "三星智能建议 v$installedVersion"
         } else {
-            "未检测到三星智能建议（$PKG_SMART_SUGGESTIONS）"
+            "未检测到三星智能建议"
         }
     }
 
@@ -233,39 +201,7 @@ class GoodNudgePreferenceFragment : PreferenceFragmentCompat() {
         }
     }
 
-    private fun openNowNudgeSettings(ctx: Context) {
-        val intent = Intent(ACTION_NUDGE_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            ctx.startActivity(intent)
-        } catch (_: Throwable) {
-            openAppInfo(ctx, showFallbackToast = true)
-        }
-    }
-
-    private fun openAppInfo(ctx: Context, showFallbackToast: Boolean) {
-        val infoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", PKG_SMART_SUGGESTIONS, null)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            ctx.startActivity(infoIntent)
-            if (showFallbackToast) {
-                Toast.makeText(
-                    ctx,
-                    "无法直达 Now Nudge 设置，已打开三星智能建议应用信息",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        } catch (_: Throwable) {
-            Toast.makeText(ctx, "未找到三星智能建议应用信息页", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     companion object {
         const val PKG_SMART_SUGGESTIONS = "com.samsung.android.smartsuggestions"
-        private const val ACTION_NUDGE_SETTINGS =
-            "com.samsung.android.smartsuggestions.NUDGE_SETTINGS"
     }
 }

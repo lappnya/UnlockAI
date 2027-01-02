@@ -150,7 +150,6 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val appInfoPref = Preference(ctx).apply {
             key = "nicegallery_app_info"
             title = "管理应用信息"
-            summary = "更改没有生效时，在这里强制停止相关应用"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceClickListener {
@@ -265,51 +264,33 @@ class NiceGalleryPreferenceFragment : PreferenceFragmentCompat() {
         val overseasEdit = UnlockAiPrefs.isNiceGalleryOverseasEditEnabled(ctx)
         val globalStyles = UnlockAiPrefs.isNiceGalleryGlobalStylesEnabled(ctx)
         val globalStudio = UnlockAiPrefs.isGlobalStudioEnabled(ctx)
-        val chinaOnly = if (UnlockAiPrefs.isChinaOnlyKept(ctx)) "，保留国行独有风格" else ""
         regionPref.isEnabled = overseasEdit || globalStyles || globalStudio
         regionPref.summary = withLastConnection(
             ctx, if (regionPref.isEnabled) region.label else "国行"
         )
-
         overseasEditPref.isChecked = overseasEdit
-        overseasEditPref.summary = when {
-            !overseasEdit -> "擦除、移动、创建保持国行服务商"
-            editorActive == false -> EDITOR_MISSING
-            else -> "擦除、移动、创建使用外版服务，同时启用手绘和重新生成支持"
-        }
+        overseasEditPref.summary = if (overseasEdit && editorActive == false) EDITOR_MISSING else null
 
         globalStylesPref.isChecked = globalStyles
         globalStylesPref.summary = when {
-            !globalStyles -> "人像、照片、宠物风格生成保持国行服务商"
+            !globalStyles -> null
             editorActive == false -> EDITOR_MISSING
             cloudCoreActive == false ->
-                "未生效，请在模块管理器中勾选 Samsung Visual Cloud Core，并强制停止它"
-            else -> "人像、照片、宠物风格生成替换为外版服务$chinaOnly"
+                "未生效，请勾选并强行停止 Samsung Visual Cloud Core"
+            else -> null
         }
 
         val removeWm = pendingRemoveWatermark
             ?: UnlockAiPrefs.isNiceGalleryRemoveVisibleWatermarkEnabled(ctx)
         removeWatermarkPref.isChecked = removeWm
-        removeWatermarkPref.summary = if (removeWm) {
-            "保存时不在左下角添加水印，仍保留隐形水印和内容凭证"
-        } else {
-            "保存时在左下角添加 AI 水印"
-        }
+        removeWatermarkPref.summary = null
 
         globalStudioPref.isChecked = globalStudio
-        globalStudioPref.summary = if (globalStudio) {
-            "风格和图片生成使用外版服务$chinaOnly"
-        } else {
-            "风格和图片生成保持国行服务商"
-        }
+        globalStudioPref.summary = null
 
         val hideStudioMark = UnlockAiPrefs.isStudioMarkHidden(ctx)
         hideStudioMarkPref.isChecked = hideStudioMark
-        hideStudioMarkPref.summary = if (hideStudioMark) {
-            "预览和保存时不加水印，仍保留隐形水印和内容凭证"
-        } else {
-            "保存时在左下角添加 AI 水印"
-        }
+        hideStudioMarkPref.summary = null
 
         val editorVersion = resolveVersion(ctx, PKG_PHOTO_EDITOR)
         val cloudCoreVersion = resolveVersion(ctx, PKG_CLOUD_CORE)

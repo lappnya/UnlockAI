@@ -101,8 +101,7 @@ class WeatherGoPreferenceFragment : PreferenceFragmentCompat() {
 
         val appInfoPref = Preference(ctx).apply {
             key = "weathergo_app_info"
-            title = "管理天气应用数据"
-            summary = "切换数据源或开关后，建议先清除「天气」数据再重开"
+            title = "管理应用信息"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceClickListener {
@@ -177,29 +176,21 @@ class WeatherGoPreferenceFragment : PreferenceFragmentCompat() {
 
         fullRegionPref.isChecked = fullRegion
         fullRegionPref.summary = if (cpOption.isChinaProvider) {
-            if (fullRegion) {
-                "保持国行主天气（${cpOption.code}），并混搭补齐 TWC 的活动预测、雷达地图、花粉指数与天气洞察"
-            } else {
-                "保持纯原生国行（${cpOption.code}），仅锁定所选数据源，防止远程覆盖"
-            }
+            if (fullRegion) "国行混搭模式" else "纯国行模式"
         } else if (fullRegion) {
-            "同步模拟 ${cpOption.countryCode}/${cpOption.salesCode}，恢复活动预测、雷达地图、花粉指数与天气洞察"
+            "模拟 ${cpOption.countryCode}/${cpOption.salesCode}"
         } else {
-            "仅切换底层天气数据源，保留国行区域策略"
+            "仅切换数据源"
         }
 
         wallpaperProbePref.isChecked = wallpaperProbe
-        wallpaperProbePref.summary = if (wallpaperProbe) {
-            "仅支持模板与非 AI 实时天气粒子特效（不支持 AI 照片重绘）；请在模块作用域勾选壁纸与样式、动态壁纸，并重启手机或壁纸服务生效"
-        } else {
-            "开启后可解锁天气壁纸模板与非 AI 动态天气粒子特效（不支持 AI 照片重绘）"
-        }
+        wallpaperProbePref.summary = null
 
         val installedVersion = resolveSamsungWeatherVersion(ctx)
         openWeatherPref.summary = if (installedVersion != null) {
-            "已检测到三星天气 v$installedVersion · 点击打开"
+            "三星天气 v$installedVersion"
         } else {
-            "未检测到三星天气（$PKG_SAMSUNG_WEATHER）"
+            "未检测到三星天气"
         }
     }
 

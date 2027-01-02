@@ -101,18 +101,10 @@ class GoodNudgeChatRecommendFragment : PreferenceFragmentCompat() {
         val smartReply = pendingSmartReply ?: UnlockAiPrefs.isGoodNudgeChatSmartReplyEnabled(ctx)
 
         val appLabels = GoodNudgeChatRecommendActivity.formatEnabledAppLabels(enabledApps)
-        enabledAppsPref.summary = if (appLabels.isNotEmpty()) {
-            "已启用：$appLabels"
-        } else {
-            "未启用任何应用"
-        }
+        enabledAppsPref.summary = if (appLabels.isNotEmpty()) appLabels else "未选择"
 
         smartReplyPref.isChecked = smartReply
-        smartReplyPref.summary = if (smartReply) {
-            "在聊天窗同时生成快捷回复与 Now Nudge 行动建议"
-        } else {
-            "已关闭 · 直接跳过端侧回复小模型（不额外耗电），仅保留日程等 Now Nudge 行动建议"
-        }
+        smartReplyPref.summary = null
     }
 
     private fun showEnabledAppsDialog() {

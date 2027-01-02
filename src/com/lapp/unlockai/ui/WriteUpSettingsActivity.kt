@@ -37,7 +37,6 @@ class WriteUpPreferenceFragment : PreferenceFragmentCompat() {
         screen.addPreference(Preference(ctx).apply {
             key = "writeup_app_info"
             title = "管理应用信息"
-            summary = "更改没有生效时，在这里强制停止 $TEXT_AI_SERVICE_NAME"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceClickListener {

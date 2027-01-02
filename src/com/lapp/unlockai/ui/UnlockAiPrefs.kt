@@ -267,17 +267,17 @@ enum class TextAiApp(
     NOTES(
         "com.samsung.android.app.notes", ModuleId.WRITEUP,
         "笔记", "笔记",
-        "智能排版、摘要和拼写更正使用外版服务", "智能排版、摘要和拼写更正保持国行服务商", defaultOn = true
+        "", "", defaultOn = true
     ),
     KEYBOARD(
         "com.samsung.android.honeyboard", ModuleId.WRITEUP,
         "键盘", "键盘",
-        "在任何应用里使用写作助手，都会使用外版服务", "写作助手保持国行服务商", defaultOn = true
+        "", "", defaultOn = true
     ),
     BROWSER(
         "com.sec.android.app.sbrowser", ModuleId.ASKAI,
         "浏览器", "外版 AI 网页摘要",
-        "提取摘要使用外版服务", "提取摘要保持国行服务商", defaultOn = false
+        "", "", defaultOn = false
     );
 
     companion object {

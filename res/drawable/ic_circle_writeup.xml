@@ -5,7 +5,7 @@
             <size
                 android:width="32dp"
                 android:height="32dp" />
-            <solid android:color="#D97706" />
+            <solid android:color="#0D9488" />
         </shape>
     </item>
     <item

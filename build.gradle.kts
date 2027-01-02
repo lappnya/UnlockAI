@@ -10,8 +10,8 @@ android {
         applicationId = "com.lapp.unlockai"
         minSdk = 34
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.11.0-beta.1"
+        versionCode = 36
+        versionName = "1.11.1-release.1"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

@@ -113,7 +113,7 @@ internal class TextAiRows(
         appPrefs.forEach { (app, pref) ->
             val enabled = UnlockAiPrefs.isTextAiAppEnabled(ctx, app)
             pref.isChecked = enabled
-            pref.summary = if (enabled) app.summaryOn else app.summaryOff
+            pref.summary = (if (enabled) app.summaryOn else app.summaryOff).ifEmpty { null }
         }
         val anyApp = appPrefs.values.any { it.isChecked }
         regionPref.isEnabled = anyApp

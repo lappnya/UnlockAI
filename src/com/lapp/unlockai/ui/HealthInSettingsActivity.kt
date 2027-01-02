@@ -111,7 +111,6 @@ class HealthInPreferenceFragment : PreferenceFragmentCompat() {
         cloudPromptPref = Preference(ctx).apply {
             key = "healthin_cloud_prompt"
             title = "健康助手提示词设置"
-            summary = "编辑提示词模板，并可模拟健康数据试跑云端生成"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceClickListener {
@@ -167,6 +166,17 @@ class HealthInPreferenceFragment : PreferenceFragmentCompat() {
         }
         screen.addPreference(openHealthPref)
 
+        screen.addPreference(Preference(ctx).apply {
+            key = "healthin_app_info"
+            title = "管理应用信息"
+            isIconSpaceReserved = false
+            isPersistent = false
+            setOnPreferenceClickListener {
+                ctx.openAppDetails(PKG_SAMSUNG_HEALTH)
+                true
+            }
+        })
+
         screen.addPreference(InsetPreferenceCategory(ctx))
 
         val aboutPref = Preference(ctx).apply {
@@ -216,21 +226,13 @@ class HealthInPreferenceFragment : PreferenceFragmentCompat() {
         val cloudAiEnabled = pendingCloudAi ?: UnlockAiPrefs.isHealthInCloudAiEnabled(ctx)
 
         setFeaturesPref.isChecked = setFeaturesEnabled
-        setFeaturesPref.summary = "免建文件夹并跳过密码弹窗，在「关于三星健康」连续点击版本号即可进入"
+        setFeaturesPref.summary = null
 
         dataDevModePref.isChecked = dataDevModeEnabled
-        dataDevModePref.summary = if (dataDevModeEnabled) {
-            "允许健康助手等第三方应用读取三星健康数据"
-        } else {
-            "免密开启 DataPlatform 开发者模式，便于健康助手同步运动数据到微信运动等"
-        }
+        dataDevModePref.summary = null
 
         cloudAiPref.isChecked = cloudAiEnabled
-        cloudAiPref.summary = if (cloudAiEnabled) {
-            "复用全局「模型设置」中的 HTTPS 接口生成健康洞察"
-        } else {
-            "关闭时保持三星健康原逻辑；开启后用云端大模型替代不兼容的端侧组件"
-        }
+        cloudAiPref.summary = null
 
         cloudTimeoutPref.isVisible = cloudAiEnabled
         cloudPromptPref.isVisible = cloudAiEnabled
@@ -239,29 +241,29 @@ class HealthInPreferenceFragment : PreferenceFragmentCompat() {
 
         if (cloudAiEnabled) {
             val timeoutSec = UnlockAiPrefs.getHealthInCloudTimeoutSec(ctx)
-            cloudTimeoutPref.summary = "${UnlockAiPrefs.formatSecondsLabel(timeoutSec)}（停止输出超此时长放弃本次请求）"
+            cloudTimeoutPref.summary = UnlockAiPrefs.formatSecondsLabel(timeoutSec)
 
             val netConfig = NetworkModelClient.resolveSavedNetworkConfig(ctx)
             networkApiPref.summary = if (netConfig.valid) {
                 "${netConfig.protocol.label} · ${netConfig.modelName}"
             } else {
-                "当前未就绪：${netConfig.errorMessage}（点击配置）"
+                "未配置（点击前往）"
             }
 
             val ignoring = ctx.isIgnoringBatteryOptimizationsCompat()
-            batteryOptPref.title = if (ignoring) "后台电池策略已放行" else "放开后台电池限制（建议）"
+            batteryOptPref.title = "后台电池优化状态"
             batteryOptPref.summary = if (ignoring) {
-                "已设为「不受限制」，后台拉取健康洞察更稳定"
+                "不受限制"
             } else {
-                "当前受系统省电限制，后台调用云端模型可能断网超时，点此设为「不受限制」"
+                "受省电限制（建议放行）"
             }
         }
 
         val installedVersion = resolveSamsungHealthVersion(ctx)
         openHealthPref.summary = if (installedVersion != null) {
-            "已检测到国际版 v$installedVersion · 点击前往，进入「设置 → 关于三星健康」"
+            "国际版 v$installedVersion"
         } else {
-            "未检测到三星健康（$PKG_SAMSUNG_HEALTH）"
+            "未检测到三星健康"
         }
     }
 
