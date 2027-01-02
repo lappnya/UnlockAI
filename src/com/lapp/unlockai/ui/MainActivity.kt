@@ -42,6 +42,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
     private fun handleShortcutIntent(launchIntent: Intent?) {
         val target = launchIntent?.getStringExtra(EXTRA_SHORTCUT_TARGET) ?: return
         launchIntent.removeExtra(EXTRA_SHORTCUT_TARGET)

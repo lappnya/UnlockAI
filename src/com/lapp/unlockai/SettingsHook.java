@@ -588,7 +588,9 @@ public final class SettingsHook {
             Intent intent = new Intent();
             intent.setClassName(UNLOCKAI_PKG, UNLOCKAI_MAIN);
             intent.putExtra(EXTRA_TARGET, TARGET_NOTISUM);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
             ctx.startActivity(intent);
         } catch (Throwable t) {
             HookEntry.logE("SettingsHook: launch NotiSum settings failed", t);
