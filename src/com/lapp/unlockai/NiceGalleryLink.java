@@ -9,6 +9,8 @@ import android.net.Uri;
  * style ID with a wrong style instead of an error, so the editor sends global IDs only after the
  * hook in Visual Cloud Core has confirmed them.
  *
+ * Creative Studio cannot see UnlockAI, so it asks Visual Cloud Core for its switches.
+ *
  * A message is a MIME type query, which needs no permission. Without the hook the queried
  * providers answer null to every URI. This class must stay free of Xposed types, because the
  * settings page uses it too.
@@ -19,11 +21,30 @@ public final class NiceGalleryLink {
     static final String EDITOR_PROVIDER =
             "com.sec.android.mimage.photoretouching.provider.AiFeatureContentProvider";
     static final String ANSWER = "vnd.unlockai/active";
+    /** The same, and requests with {@link #CHINA_MARK} stay in China. */
+    static final String ANSWER_KEEPS_CHINA = "vnd.unlockai/active-china";
+    /**
+     * Stands before the name of a style that only exists in China, on the way to Visual Cloud Core.
+     * The name alone does not say enough, because both editions use watercolor and sketch for
+     * different portrait styles.
+     */
+    static final String CHINA_MARK = "unlockai_china_";
     static final String PATH_GLOBAL = "unlockai_styles_global";
     static final String PATH_STOCK = "unlockai_styles_stock";
-    static final String PATH_SKETCHBOOK_QUERY = "unlockai_sketchbook_query";
+    static final String PATH_STUDIO = "unlockai_studio";
+    /** From a version of Creative Studio whose styles this module cannot change. */
+    static final String PATH_STUDIO_STOCK = "unlockai_studio_stock";
+    static final int STUDIO_GLOBAL = 1;
+    static final int STUDIO_HIDE_MARK = 2;
+    /** Only together with {@link #STUDIO_GLOBAL}. */
+    static final int STUDIO_KEEP_CHINA = 4;
+    /** Creative Studio got no answer. */
+    static final int STUDIO_UNKNOWN = -1;
+    static final int STYLES_NOT_CONFIRMED = 0;
+    static final int STYLES_CONFIRMED = 1;
+    static final int STYLES_KEEP_CHINA = 2;
+    private static final String STUDIO_ANSWER = "vnd.unlockai/studio-";
     private static final String PATH_PING = "unlockai_ping";
-    private static final String SKETCHBOOK_PREFIX = "vnd.unlockai/sb-";
     private static final String CLOUD_CORE_AUTHORITY =
             "com.samsung.android.visual.cloudcore.feature";
     private static final String EDITOR_AUTHORITY =
@@ -45,49 +66,52 @@ public final class NiceGalleryLink {
         return ask(ctx, EDITOR_AUTHORITY, PATH_PING);
     }
 
-    /** Tells Visual Cloud Core which style IDs the editor sends. False if nobody confirmed. */
-    static boolean announce(Context ctx, boolean globalStyles) {
-        return ask(ctx, CLOUD_CORE_AUTHORITY, globalStyles ? PATH_GLOBAL : PATH_STOCK);
-    }
-
-    static String encodeSketchbookState(boolean globalStyles, boolean removeVisibleWatermark) {
-        return SKETCHBOOK_PREFIX
-                + "g" + (globalStyles ? "1" : "0")
-                + "-w" + (removeVisibleWatermark ? "1" : "0");
-    }
-
-    /**
-     * Queries Visual Cloud Core (which holds QUERY_ALL_PACKAGES and can read UnlockAI's provider)
-     * for the live NiceGallery switches and simultaneous scope confirmation.
-     * Returns "vnd.unlockai/sb-g{0|1}-w{0|1}" when Visual Cloud Core runs this module, or null.
-     */
-    static String querySketchbookState(Context ctx) {
-        try {
-            Uri uri = Uri.parse("content://" + CLOUD_CORE_AUTHORITY + "/" + PATH_SKETCHBOOK_QUERY);
-            String type = ctx.getContentResolver().getType(uri);
-            return type != null && type.startsWith(SKETCHBOOK_PREFIX) ? type : null;
-        } catch (Throwable t) {
-            return null;
+    /** Tells Visual Cloud Core which style IDs the editor sends, and returns what it confirmed. */
+    static int announce(Context ctx, boolean globalStyles) {
+        String answer = query(ctx, CLOUD_CORE_AUTHORITY, globalStyles ? PATH_GLOBAL : PATH_STOCK);
+        if (ANSWER_KEEPS_CHINA.equals(answer)) {
+            return STYLES_KEEP_CHINA;
         }
+        return ANSWER.equals(answer) ? STYLES_CONFIRMED : STYLES_NOT_CONFIRMED;
     }
 
     /** The path of a message, or null for any other URI. */
     static String messageOf(Object uri) {
         String path = uri instanceof Uri ? ((Uri) uri).getLastPathSegment() : null;
-        return PATH_GLOBAL.equals(path)
-                        || PATH_STOCK.equals(path)
-                        || PATH_PING.equals(path)
-                        || PATH_SKETCHBOOK_QUERY.equals(path)
+        return PATH_GLOBAL.equals(path) || PATH_STOCK.equals(path) || PATH_PING.equals(path)
+                        || PATH_STUDIO.equals(path) || PATH_STUDIO_STOCK.equals(path)
                 ? path
                 : null;
     }
 
-    private static boolean ask(Context ctx, String authority, String path) {
+    /** The switches of Creative Studio, or {@link #STUDIO_UNKNOWN}. */
+    static int askStudioSwitches(Context ctx, boolean canUseGlobalStyles) {
+        String answer = query(
+                ctx, CLOUD_CORE_AUTHORITY, canUseGlobalStyles ? PATH_STUDIO : PATH_STUDIO_STOCK);
+        if (answer == null || !answer.startsWith(STUDIO_ANSWER)) {
+            return STUDIO_UNKNOWN;
+        }
         try {
-            Uri uri = Uri.parse("content://" + authority + "/" + path);
-            return ANSWER.equals(ctx.getContentResolver().getType(uri));
+            return Integer.parseInt(answer.substring(STUDIO_ANSWER.length()));
+        } catch (NumberFormatException e) {
+            return STUDIO_UNKNOWN;
+        }
+    }
+
+    static String studioAnswer(int switches) {
+        return STUDIO_ANSWER + switches;
+    }
+
+    private static boolean ask(Context ctx, String authority, String path) {
+        return ANSWER.equals(query(ctx, authority, path));
+    }
+
+    private static String query(Context ctx, String authority, String path) {
+        try {
+            return ctx.getContentResolver()
+                    .getType(Uri.parse("content://" + authority + "/" + path));
         } catch (Throwable t) {
-            return false;
+            return null;
         }
     }
 }

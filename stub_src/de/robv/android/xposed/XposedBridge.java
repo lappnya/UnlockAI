@@ -28,4 +28,8 @@ public final class XposedBridge {
             Class<?> hookClass, XC_MethodHook callback) {
         return Collections.emptySet();
     }
+
+    public static Object invokeOriginalMethod(Member method, Object thisObject, Object[] args) throws Throwable {
+        return null;
+    }
 }

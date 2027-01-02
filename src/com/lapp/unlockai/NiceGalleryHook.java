@@ -50,6 +50,7 @@ public final class NiceGalleryHook {
     private static final String KEY_REMOVE_VISIBLE_WATERMARK =
             "nicegallery_remove_visible_watermark";
     private static final String KEY_GLOBAL_STYLES = "nicegallery_global_styles";
+    private static final String KEY_KEEP_CHINA_ONLY = "keep_china_only";
 
     private static final String DEFAULT_COUNTRY_ISO = "KR";
     private static final String GLOBAL_CONFIG_SERVER = "scs-config-use2.bixbyllm.com";
@@ -71,6 +72,7 @@ public final class NiceGalleryHook {
     private static final String CACHE_KEY_LAST_APPLIED_COUNTRY = "last_applied_country_iso";
     private static final String CACHE_KEY_REMOVE_VISIBLE_WATERMARK = "remove_visible_watermark";
     private static final String CACHE_KEY_GLOBAL_STYLES = "global_styles";
+    private static final String CACHE_KEY_KEEP_CHINA_ONLY = "keep_china_only";
 
     private static final long INIT_SYNC_TIMEOUT_MS = 250L;
     private static final long STYLE_ANSWER_TIMEOUT_MS = 2_500L;
@@ -106,12 +108,15 @@ public final class NiceGalleryHook {
     private static volatile String sTargetCountryIso = DEFAULT_COUNTRY_ISO;
     private static volatile boolean sRemoveVisibleWatermark = false;
     private static volatile boolean sGlobalStyles = false;
+    /** Whether portrait styles that only exist in China stay in the menu. */
+    private static volatile boolean sKeepChinaOnly = false;
     private static volatile GateSwitches sGateSwitches = null;
     private static volatile boolean sStylesHooked = false;
     /** The answer of Visual Cloud Core, asked once per process. */
-    private static FutureTask<Boolean> sStyleAnswer = null;
+    private static FutureTask<Integer> sStyleAnswer = null;
     private static Boolean sAnnouncedGlobalStyles = null;
     private static volatile Boolean sStylesOpen = null;
+    private static volatile boolean sCloudCoreKeepsChina = false;
     /** Used on the main thread only. */
     private static int sOpenActivities = 0;
     /** The server of the latest request. */
@@ -125,13 +130,15 @@ public final class NiceGalleryHook {
 
     /** The switch positions that hold for the life of this process. */
     private static final class GateSwitches {
-        static final GateSwitches OFF = new GateSwitches(false, false);
+        static final GateSwitches OFF = new GateSwitches(false, false, false);
         final boolean creative;
         final boolean styles;
+        final boolean chinaOnly;
 
-        GateSwitches(boolean creative, boolean styles) {
+        GateSwitches(boolean creative, boolean styles, boolean chinaOnly) {
             this.creative = creative;
             this.styles = styles;
+            this.chinaOnly = styles && chinaOnly;
         }
     }
 
@@ -214,7 +221,10 @@ public final class NiceGalleryHook {
         }
         // Visual Cloud Core may confirm now what it did not confirm at first.
         boolean unconfirmed = sGlobalStyles && Boolean.FALSE.equals(sStylesOpen);
-        return switches.creative != sEnabled || switches.styles != sGlobalStyles || unconfirmed;
+        return switches.creative != sEnabled
+                || switches.styles != sGlobalStyles
+                || switches.chinaOnly != (sGlobalStyles && sKeepChinaOnly)
+                || unconfirmed;
     }
 
     private static void watchActivities(Application app) {
@@ -269,7 +279,11 @@ public final class NiceGalleryHook {
         boolean styles = false;
         if (anchors.hasStyleGates()) {
             try {
-                NiceGalleryStyleHook.install(cl, anchors, NiceGalleryHook::stylesOpen);
+                NiceGalleryStyleHook.install(
+                        cl,
+                        anchors,
+                        NiceGalleryHook::stylesOpen,
+                        NiceGalleryHook::chinaPortraitsOpen);
                 styles = true;
             } catch (Throwable t) {
                 HookEntry.logE("NiceGalleryHook: hook global styles failed", t);
@@ -387,12 +401,14 @@ public final class NiceGalleryHook {
         }
         synchronized (REFRESH_LOCK) {
             if (sGateSwitches == null) {
-                sGateSwitches = new GateSwitches(sEnabled, sGlobalStyles);
+                sGateSwitches = new GateSwitches(sEnabled, sGlobalStyles, sKeepChinaOnly);
                 HookEntry.logI(
                         "NiceGalleryHook: this process runs with creative="
                                 + sEnabled
                                 + ", globalStyles="
-                                + sGlobalStyles);
+                                + sGlobalStyles
+                                + ", chinaOnly="
+                                + sGateSwitches.chinaOnly);
                 announceStyles(sGlobalStyles);
             }
             return sGateSwitches;
@@ -400,7 +416,7 @@ public final class NiceGalleryHook {
     }
 
     /** Asks early and in the background, because Visual Cloud Core may have to start first. */
-    private static FutureTask<Boolean> announceStyles(boolean globalStyles) {
+    private static FutureTask<Integer> announceStyles(boolean globalStyles) {
         synchronized (REFRESH_LOCK) {
             boolean global = globalStyles && sStylesHooked;
             if (sStyleAnswer == null || !Boolean.valueOf(global).equals(sAnnouncedGlobalStyles)) {
@@ -411,6 +427,28 @@ public final class NiceGalleryHook {
             }
             return sStyleAnswer;
         }
+    }
+
+    private static FutureTask<Integer> announceStylesAgain(FutureTask<Integer> failed) {
+        synchronized (REFRESH_LOCK) {
+            if (sStyleAnswer == failed) {
+                sStyleAnswer = null;
+            }
+            return announceStyles(true);
+        }
+    }
+
+    /** Too late counts as no. */
+    private static int confirmed(FutureTask<Integer> answer, long deadline) {
+        try {
+            long left = Math.max(0L, deadline - SystemClock.elapsedRealtime());
+            return answer.get(left, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // No answer.
+        }
+        return NiceGalleryLink.STYLES_NOT_CONFIRMED;
     }
 
     /**
@@ -425,17 +463,18 @@ public final class NiceGalleryHook {
         if (open != null) {
             return open;
         }
-        FutureTask<Boolean> answer = announceStyles(true);
-        boolean confirmed = false;
-        try {
-            confirmed = answer.get(STYLE_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception ignored) {
-            // Too late counts as no.
+        long deadline = SystemClock.elapsedRealtime() + STYLE_ANSWER_TIMEOUT_MS;
+        FutureTask<Integer> answer = announceStyles(true);
+        int result = confirmed(answer, deadline);
+        if (result == NiceGalleryLink.STYLES_NOT_CONFIRMED && answer.isDone()) {
+            // The system can freeze an idle editor while it waits, which loses the answer.
+            answer = announceStylesAgain(answer);
+            result = confirmed(answer, deadline);
         }
+        boolean confirmed = result != NiceGalleryLink.STYLES_NOT_CONFIRMED;
         synchronized (REFRESH_LOCK) {
             if (sStylesOpen == null) {
+                sCloudCoreKeepsChina = result == NiceGalleryLink.STYLES_KEEP_CHINA;
                 sStylesOpen = confirmed;
                 if (confirmed) {
                     HookEntry.logI("NiceGalleryHook: Visual Cloud Core confirmed global styles");
@@ -450,8 +489,13 @@ public final class NiceGalleryHook {
         }
     }
 
+    /** Needs global styles, the option, and a Visual Cloud Core that can tell the requests apart. */
+    private static boolean chinaPortraitsOpen() {
+        return stylesOpen() && gateSwitches().chinaOnly && sCloudCoreKeepsChina;
+    }
+
     /** A late confirmation would leave Visual Cloud Core abroad with stock IDs, so take it back. */
-    private static void withdrawStyles(FutureTask<Boolean> answer) {
+    private static void withdrawStyles(FutureTask<Integer> answer) {
         Context ctx = sAppContext;
         new Thread(() -> {
             try {
@@ -1049,6 +1093,7 @@ public final class NiceGalleryHook {
             String country = normalizeCountryIso(bundle.getString(KEY_COUNTRY_ISO));
             boolean removeWatermark = bundle.getBoolean(KEY_REMOVE_VISIBLE_WATERMARK, false);
             boolean globalStyles = bundle.getBoolean(KEY_GLOBAL_STYLES, false);
+            boolean keepChinaOnly = bundle.getBoolean(KEY_KEEP_CHINA_ONLY, false);
 
             boolean prevEnabled = sEnabled;
             String prevCountry = sTargetCountryIso;
@@ -1059,12 +1104,14 @@ public final class NiceGalleryHook {
                             || prevEnabled != enabled
                             || !prevCountry.equalsIgnoreCase(country)
                             || prevRemoveWatermark != removeWatermark
-                            || prevGlobalStyles != globalStyles;
+                            || prevGlobalStyles != globalStyles
+                            || sKeepChinaOnly != keepChinaOnly;
 
             sEnabled = enabled;
             sTargetCountryIso = country;
             sRemoveVisibleWatermark = removeWatermark;
             sGlobalStyles = globalStyles;
+            sKeepChinaOnly = keepChinaOnly;
             sConfigLoaded = true;
             sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
             LOGGED_CONFIG_ERROR.set(false);
@@ -1087,7 +1134,9 @@ public final class NiceGalleryHook {
                                 + ", removeVisibleWm="
                                 + removeWatermark
                                 + ", globalStyles="
-                                + globalStyles);
+                                + globalStyles
+                                + ", keepChinaOnly="
+                                + keepChinaOnly);
                 ClassLoader cl = sTargetClassLoader;
                 if (cl != null && !"init_sync".equals(reason)) {
                     reconcileAllEndpointCaches(ctx, cl, "config_change:" + reason);
@@ -1125,6 +1174,8 @@ public final class NiceGalleryHook {
                 String removeWmVal = props.getProperty(CACHE_KEY_REMOVE_VISIBLE_WATERMARK);
                 sRemoveVisibleWatermark = Boolean.parseBoolean(removeWmVal);
                 sGlobalStyles = Boolean.parseBoolean(props.getProperty(CACHE_KEY_GLOBAL_STYLES));
+                sKeepChinaOnly =
+                        Boolean.parseBoolean(props.getProperty(CACHE_KEY_KEEP_CHINA_ONLY));
 
                 String lastAppliedEnabledVal = props.getProperty(CACHE_KEY_LAST_APPLIED_ENABLED);
                 if (lastAppliedEnabledVal != null) {
@@ -1154,6 +1205,7 @@ public final class NiceGalleryHook {
             props.setProperty(
                     CACHE_KEY_REMOVE_VISIBLE_WATERMARK, String.valueOf(sRemoveVisibleWatermark));
             props.setProperty(CACHE_KEY_GLOBAL_STYLES, String.valueOf(sGlobalStyles));
+            props.setProperty(CACHE_KEY_KEEP_CHINA_ONLY, String.valueOf(sKeepChinaOnly));
             if (sLastAppliedEnabled != null) {
                 props.setProperty(
                         CACHE_KEY_LAST_APPLIED_ENABLED, String.valueOf(sLastAppliedEnabled));

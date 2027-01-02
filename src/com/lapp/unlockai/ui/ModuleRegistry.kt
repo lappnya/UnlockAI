@@ -8,6 +8,7 @@ enum class ModuleId {
     ASKAI,
     WEATHERGO,
     NICEGALLERY,
+    WRITEUP,
     GOODNUDGE
 }
 
@@ -44,9 +45,9 @@ object ModuleRegistry {
         ),
         UnlockModule(
             id = ModuleId.ASKAI,
-            title = "AskAI",
-            subtitle = "三星浏览器 Ask AI",
-            shortSummary = "浏览器 Ask AI",
+            title = "BrowseAhead",
+            subtitle = "三星浏览器美版特性与外版 AI 网页摘要",
+            shortSummary = "美版浏览器特性",
             badgeText = "已就绪",
             isCompleted = true,
             iconRes = R.drawable.ic_circle_askai
@@ -63,11 +64,20 @@ object ModuleRegistry {
         UnlockModule(
             id = ModuleId.NICEGALLERY,
             title = "NiceGallery",
-            subtitle = "图片编辑器外版 AI 修图与风格",
+            subtitle = "图片编辑器和创意工作室的外版 AI",
             shortSummary = "外版 AI 修图",
             badgeText = "已就绪",
             isCompleted = true,
             iconRes = R.drawable.ic_circle_nicegallery
+        ),
+        UnlockModule(
+            id = ModuleId.WRITEUP,
+            title = "WriteUp",
+            subtitle = "笔记和键盘的外版文字 AI",
+            shortSummary = "外版文字 AI",
+            badgeText = "已就绪",
+            isCompleted = true,
+            iconRes = R.drawable.ic_circle_writeup
         ),
         UnlockModule(
             id = ModuleId.GOODNUDGE,

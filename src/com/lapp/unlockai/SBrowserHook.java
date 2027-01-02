@@ -20,11 +20,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Samsung Internet (com.sec.android.app.sbrowser) Ask AI hooks.
- * Syncs main switch and country-exclusion bypass state from UnlockAI's
+ * Samsung Internet (com.sec.android.app.sbrowser) hooks for the US edition and Ask AI.
+ * Syncs main switch and US edition state from UnlockAI's
  * isolated ContentProvider endpoint (content://com.lapp.unlockai.config/askai).
  */
 public final class SBrowserHook {
@@ -37,6 +38,8 @@ public final class SBrowserHook {
     private static final int UNLOCK_AI_VERSION = 1;
     private static final String CONFIG_CACHE_FILE = "unlockai_sbrowser_config.properties";
     private static final long INIT_SYNC_TIMEOUT_MS = 250L;
+    /** Shorter, because the saved settings are at hand when UnlockAI does not answer in time. */
+    private static final long CACHED_SYNC_TIMEOUT_MS = 120L;
     private static final long CONFIG_TTL_MS = 300_000L;
     private static final long CONFIG_RETRY_BACKOFF_MS = 3_000L;
 
@@ -70,7 +73,12 @@ public final class SBrowserHook {
 
         hookApplicationLifecycle();
         hookWebAgentAiVersion(lpparam);
-        hookCountryExclusion(lpparam);
+        if (SBrowserUsEdition.hook(lpparam.classLoader)) {
+            hookEarlyStart();
+        } else {
+            // Browser versions without these names keep the single check that was unlocked before.
+            hookCountryExclusion(lpparam);
+        }
     }
 
     private static SBrowserDexResolver.Anchors getFallbackAnchors(
@@ -100,12 +108,57 @@ public final class SBrowserHook {
                             Object target = param.thisObject;
                             if (target instanceof Application) {
                                 ensureInitialized((Application) target);
+                                SBrowserUsEdition.decide(wantsUsEdition());
                             }
                         }
                     });
         } catch (Throwable t) {
             HookEntry.logE("SBrowserHook: hook Application.onCreate failed", t);
         }
+    }
+
+    /** The browser asks for its country before onCreate, so the settings are needed here. */
+    private static void hookEarlyStart() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    Application.class,
+                    "attach",
+                    Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!SBrowserUsEdition.isDecided()
+                                    && param.args[0] instanceof Context) {
+                                decideEarly((Context) param.args[0]);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: hook Application.attach failed", t);
+        }
+    }
+
+    private static void decideEarly(Context base) {
+        try {
+            // A switch changed while the browser was closed is only known to UnlockAI.
+            boolean cached = loadLocalCache(base);
+            Future<?> sync = CONFIG_EXECUTOR.submit(() -> refreshConfigSync(base, true));
+            try {
+                sync.get(
+                        cached ? CACHED_SYNC_TIMEOUT_MS : INIT_SYNC_TIMEOUT_MS,
+                        TimeUnit.MILLISECONDS);
+            } catch (TimeoutException ignored) {
+            }
+            if (sConfigLoaded) {
+                SBrowserUsEdition.decide(wantsUsEdition());
+            }
+        } catch (Throwable t) {
+            HookEntry.logE("SBrowserHook: early settings failed", t);
+        }
+    }
+
+    private static boolean wantsUsEdition() {
+        return sConfigLoaded && sAskAiEnabled && sBypassCountry;
     }
 
     private static void hookWebAgentAiVersion(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -269,7 +322,7 @@ public final class SBrowserHook {
 
     private static boolean shouldBypassCountryExclusion() {
         ensureConfigFresh(null);
-        return sConfigLoaded && sAskAiEnabled && sBypassCountry;
+        return wantsUsEdition();
     }
 
     private static void ensureConfigFresh(Context hintCtx) {
@@ -376,6 +429,10 @@ public final class SBrowserHook {
                 sConfigLoaded = true;
                 sLastRefreshElapsedMs = SystemClock.elapsedRealtime();
                 LOGGED_CONFIG_ERROR.set(false);
+                if (SBrowserUsEdition.isDecided()
+                        && SBrowserUsEdition.isActive() != wantsUsEdition()) {
+                    HookEntry.logI("SBrowserHook: edition choice changed, waits for a restart");
+                }
             } catch (Throwable t) {
                 if (LOGGED_CONFIG_ERROR.compareAndSet(false, true)) {
                     HookEntry.logE("SBrowserHook: refreshConfigSync failed", t);
