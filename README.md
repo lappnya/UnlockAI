@@ -4,7 +4,7 @@
 
 所有功能均在 **RAM 运行态**通过 LSPosed Hook 实现，**不会修改 `/system`、`/vendor`、`/product` 等任何只读系统分区**。
 
-> 当前README对应版本：`1.10.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
+> 当前README对应版本：`1.11.0-beta.1` | 开源协议：[GPL-3.0](LICENSE)
 > 声明：本模块主要内容由 AI 编写与核查，人工负责核对 Hook 逻辑、方案与文案。
 
 ---
@@ -15,7 +15,7 @@
 |---|---|---|
 | **NotiSum** | 智能通知摘要与规则管理 | 解锁并增强国行通知摘要，支持 **本地 1B（MiniCPM） / 云端 HTTPS API（OpenAI & Anthropic 协议）/ 混合回退** 三种模式；支持息屏触发、冷却时间、单条字数门槛、敏感词拦截（含打包对话逐条过滤）、叠加历史记录应用（如微信覆盖通知）以及独立提示词编辑与测试。<br>*注：端侧 MiniCPM 1B 受参数量与上下文上限物理限制，长群聊与网络热词建议使用云端或混合模式。* |
 | **HealthIn** | 三星健康国际版功能解锁与 AI 扩展 | 免建文件夹与免每日密码进入 `Set Features` 调试菜单；免密开启并保活 `DataPlatform` 开发者模式（方便第三方健康助手同步运动数据）；支持将健康洞察卡片桥接至你配置的云端大模型并附带模拟健康数据试跑。 |
-| **BrowseAhead** | 三星浏览器美版特性与外版 AI 网页摘要 | 让国行三星浏览器按美国版运行，启用 AI 搜索（Ask AI）、自定义搜索引擎和广告拦截，并放行 Ask AI 的远程版本禁用阈值。切换后需强制停止浏览器。另有默认关闭的 **外版 AI 网页摘要**，让“提取摘要”改连三星外版服务器，与 WriteUp 共用实现。 |
+| **BrowseAhead** | 三星浏览器美版特性与外版 AI 网页摘要 | 提供「切换浏览器地区为美国」开关（默认开启），让国行三星浏览器按美国版运行，启用 AI 搜索（Ask AI）、自定义搜索引擎和广告拦截，并放行 Ask AI 的远程版本禁用阈值。切换后需强制停止浏览器，且关闭后浏览器已保存的主页和搜索引擎不会自动还原。另有默认关闭的 **外版 AI 网页摘要**，让“提取摘要”改连三星外版服务器，与 WriteUp 共用实现。 |
 | **WeatherGo** | 三星天气换源、国行混搭与天气壁纸 | 支持在 `TWC`（国际）/ `KOR` / `JPN_V4` / `HUA` / `BW` 5 家内置数据源间自由切换：选海外源可模拟对应地区恢复完整卡片；选国行源（`HUA` / `BW`）并开启「启用完整卡片」可走 **国行混搭模式**，保持国行主天气不变，跟随三星天气原生刷新节奏直接按真实经纬度同步拉取并补齐 TWC 的 **活动预测、雷达地图、花粉指数与天气洞察**（不做额外天气数据缓存，若 TWC 超时或异常则自动跳过混搭并保证国行主天气正常更新；动态雷达图采用零阻塞异步 `HEAD` 探测服务器最高缩放档位并本地缓存 7 天，温度图层锁定市级 `lod=7`）；另提供天气壁纸模板与非 AI 动态粒子特效开关（雨/雾/雪/光影叠加层）。<br>*注：因国行缺少 `com.samsung.android.aicore`，天气壁纸**不支持 AI 照片重绘**。* |
 | **NiceGallery** | 图片编辑器和创意工作室的外版 AI 与去可见水印 | 在三星图片编辑器运行内存中改写国家码、SIM 运营商码（MCC）与驻网国家码，并强制锁定所选服务器（默认 **亚洲 `apne2`**，可选美洲 `use2`、欧洲 `euw1`，分别上报国家码 `KR`、`US`、`GB`），自动清理国行/海外旧缓存，关总开关即一键恢复国行原厂。总开关下有两个可分别开关、共用服务器的功能：**「外版 AI 修图」**（默认开启）让擦除、移动、创建走海外，并解锁国行隐藏的手绘创作与重新生成；**「外版 AI 风格」**（默认关闭）将人像菜单换成外版，并让人像、照片、宠物风格走海外，需额外勾选 Samsung Visual Cloud Core 作用域，未勾选时不启用并在设置页提示。另提供可选 **「去除 AI 编辑可见水印」** 开关（默认关闭），仅跳过左下角可见水印绘制，完整保留隐形水印、C2PA 内容凭证与普通相机/相框水印。<br>创意工作室另有两个默认关闭的开关：**「外版创意工作室」** 换成外版的风格、主页示例与贴纸包，改连同一个服务器；**「去除创意工作室可见水印」** 去掉左下角的“AI 生成”，图片内的 AIGC 标识与 C2PA 内容凭证保留。两者都需要勾选创意工作室与 Samsung Visual Cloud Core 作用域。 |
 | **WriteUp** | 笔记和键盘的外版文字 AI | 把三星笔记和三星键盘的联网文字 AI 改连三星外版服务器，两个应用可分别开关。键盘的写作助手在任何应用里都会使用外版服务，其中帮写的“聊天”和“评价”只有国行提供，默认保留在国行。通话摘要、录音摘要和其他应用不受影响。请求失败时直接提示错误，不会改用国行服务器。<br>*注：默认关闭。开启后，选中或输入的文字会发送到三星的境外服务器。* |
@@ -56,7 +56,7 @@ SamsungIntelliVoiceServices 由 NotiSum（本地模型）、BrowseAhead（外版
 
 ## 架构与 Hook 逻辑思维导图
 
-六个模块统一由 `HookEntry` 按目标包名分发，前五个通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`、`/nicegallery`），SamsungIntelliVoiceServices 看不到 UnlockAI，WriteUp 与外版 AI 网页摘要的设置改由 UnlockAI 主动推送。所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
+七个模块统一由 `HookEntry` 按目标包名分发，前五个与 GoodNudge 通过 `NotiSumConfigProvider` 按调用方 UID 严格隔离配置与代请求通道（`/notisum`、`/healthin`、`/askai`、`/weathergo`、`/nicegallery`、`/goodnudge`），SamsungIntelliVoiceServices 看不到 UnlockAI，WriteUp 与外版 AI 网页摘要的设置改由 UnlockAI 主动推送。所有 API Key 仅留在 `com.lapp.unlockai` 进程内加密存储与使用。
 
 ### 1. NotiSum（智能通知摘要与规则管理）
 
@@ -144,7 +144,7 @@ flowchart LR
 
     AA --> A2["核心解锁 Hook 点 (含 SBrowserDexResolver 升级兜底)"]
     A2 --> A2a["总开关开启: WebAgentFeatureUtils.getWebAgentAiVersion(Context) 返回 1 (绕过 99999999 禁用阈值)"]
-    A2 --> A2b["美版浏览器特性开启: AppInfo.isCnApk() 返回 false, CountryUtil 与 SystemProperties 的国家代码返回 US, 四处缺一则整体不启用"]
+    A2 --> A2b["切换浏览器地区为美国开启: AppInfo.isCnApk() 返回 false, CountryUtil 与 SystemProperties 的国家代码返回 US, 四处缺一则整体不启用 (关闭后主页/搜索引擎不自动还原)"]
     A2 --> A2c["旧版浏览器缺少以上接入点时: 只让 CountryUtil.shouldExcludeAIEngine() 返回 false"]
 ```
 
@@ -186,7 +186,7 @@ flowchart LR
     N1 --> N1a["Application.onCreate 前置读私有缓存, 并在 250ms 内限时同步最新设置, 监听 /nicegallery (5m TTL 异步刷新)"]
     N1 --> N1b["三态自动清缓存: 开启清国行 / 换地区或集群不符重拉 / 关闭清海外自动恢复国行原厂"]
     N1 --> N1c["NiceGalleryLink: 应答设置页的作用域检测, 未加载模块时设置页提示未生效"]
-    N1 --> N1d["NiceGalleryConnection: 精准挂钩回包日志与解析方法 (无全局 JSON 拦截), 仅存本机服务器/模型代号与耗时, 不含图片内容"]
+    N1 --> N1d["NiceGalleryConnection: 精准挂钩回包日志与解析方法 (无全局 JSON 拦截), 分别记录修图 / 风格 / 创意工作室的服务器、模型代号与耗时, 不含图片内容"]
 
     NG --> N2["地区身份改写与节点强制锁定"]
     N2 --> N2a["SemSystemProperties.getCountryIso 与 ro.csc.countryiso_code 改为所选服务器对应的国家 (默认 KR)"]
@@ -204,16 +204,16 @@ flowchart LR
 
     NG --> N5["外版 AI 风格 (单独开关, 默认关, 与创意工作室共用)"]
     N5 --> N5a["人像菜单与风格 ID 换成外版, 照片与宠物风格 ID 逐项对应到外版"]
-    N5 --> N5f["保留国行独有功能: 外版没有的 7 种人像风格接在菜单后面, 菜单与风格 ID 必须同时改成功, 否则只列外版"]
+    N5 --> N5f["保留国行独有功能: 外版没有的 7 种人像风格接在菜单后面 (含幂等与重入保护防缩表), 菜单与风格 ID 必须同时改成功, 否则只列外版"]
     N5 --> N5b["com.samsung.android.visual.cloudcore · NiceGalleryCloudCoreHook"]
     N5b --> N5c["NiceGalleryLink: 编辑器启动时告知所用风格版本, 收到应答才启用外版 (未勾选作用域则保持国行)"]
-    N5b --> N5e["按请求来源判断: 图片编辑器与创意工作室各看自己的开关, 其他应用保持国行, 外版地址存独立文件, 国家码仅在发起请求的线程内改写"]
+    N5b --> N5e["按请求来源判断 (静态字段定位调用方并带回退): 图片编辑器与创意工作室各看自己的开关并按请求独立追踪服务器, 其他应用保持国行, 外版地址存独立文件, 国家码仅在发起请求的线程内改写"]
     N5b --> N5g["国行独有的风格名带标记发来, 按请求编号记下后去掉标记, 只有这一次请求留在国行"]
     N5b --> N5d["源头拦截请求入口与配置服务器拉取 (无全局 SharedPreferences 拦截, 清数据首枪锁定集群), 不改三星自己保存的服务器地址"]
 
     NG --> N6["创意工作室 (两个单独开关, 默认关) · com.samsung.android.app.sketchbook · CreativeStudioHook"]
-    N6 --> N6a["创意工作室看不到 UnlockAI, 由 Samsung Visual Cloud Core 转告开关, 收不到应答时沿用上一次的设置"]
-    N6 --> N6b["国行判断只在生成风格与主页示例列表时改写, 外版风格存独立数据库, 关闭后国行风格原样恢复"]
+    N6 --> N6a["创意工作室看不到 UnlockAI, 由 Samsung Visual Cloud Core 转告开关; 未收到明确确认时一律保守保持国行原厂风格与可见水印"]
+    N6 --> N6b["国行判断只在生成风格与主页示例列表时改写; 统一留在原厂 style.db, 仅在模式变化时按类型刷新图片与贴纸预置列表, 保护用户自定义「我的风格」不丢失"]
     N6 --> N6c["开放贴纸包; 旧项目中外版也有的 7 种国行风格换成外版名称, 其余 5 种按「保留国行独有功能」留在国行或保持报错"]
     N6 --> N6d["去可见水印只跳过左下角绘制与预览, 保留 AIGC 标识与 C2PA 内容凭证"]
 ```
@@ -229,12 +229,12 @@ flowchart LR
     W1 --> W1b["同一次调用返回是否生效和各应用的上次连接, 关闭后下一次请求即恢复国行"]
 
     WU --> W2["按应用切换服务器"]
-    W2 --> W2a["ScsSingleModal / ScsMultiModalRequestExecutor: 发送前按请求头 package-name 判断该应用是否开启, 只替换这次请求的连接"]
+    W2 --> W2a["ScsSingleModal / ScsMultiModalRequestExecutor: 发送前按请求头 package-name 判断该应用是否开启, 复用前检查连接存活, 每次任务结束触发 enterIdle 并带 10s 无回包看门狗防长连接假死"]
     W2 --> W2b["SemSystemProperties: 仅在发送请求的线程内改写国家码 (KR / US / GB)"]
     W2 --> W2c["连接外版失败时返回网络错误, 不改用国行"]
     W2 --> W2d["TextAiComposer: 键盘帮写去掉国行专用的 feature_type, 长度从档位换成外版的句子数; 聊天与评价只有国行提供, 按「保留国行独有功能」留在国行或按标准生成"]
-    W2 --> W2e["TextAiSummaryKeys: 外版返回的网页摘要有时字段名不同, 按位置改回国行浏览器认的 title 与 summary"]
-    W2 --> W2f["TextAiOutline: 键盘的分段小结先整理成完整的小节再交给键盘, 小标题在前, 其他格式原样放行"]
+    W2 --> W2e["TextAiSummaryKeys: 外版返回的网页摘要有时字段名不同, 按位置改回国行浏览器认的 title 与 summary (含空分片保护)"]
+    W2 --> W2f["TextAiOutline: 键盘的分段小结先整理成完整的小节再交给键盘, 小标题在前, 其他格式原样放行 (含空分片与跨分片结束标记保护)"]
 
     WU --> W3["安全边界"]
     W3 --> W3a["按类型与签名唯一匹配, 任一接入点缺失或不唯一则整体不启用并写日志"]
