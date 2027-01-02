@@ -111,6 +111,11 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     logI("handleLoadPackage: smartsuggestions (process=" + lpparam.processName + ")");
                     GoodNudgeHook.init(lpparam);
                 }
+            } else if ("com.android.settings".equals(pkg)) {
+                if ("com.android.settings".equals(lpparam.processName)) {
+                    logI("handleLoadPackage: settings (process=" + lpparam.processName + ")");
+                    SettingsHook.init(lpparam);
+                }
             }
         } catch (Throwable t) {
             logE("handleLoadPackage failed for " + pkg, t);

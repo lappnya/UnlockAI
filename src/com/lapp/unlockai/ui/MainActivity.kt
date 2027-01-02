@@ -36,7 +36,27 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         ensureHomeFragment(force = savedInstanceState == null)
         // The service keeps its own copy, which would outlive cleared or reinstalled app data.
-        if (savedInstanceState == null) TextAiSync.push(this)
+        if (savedInstanceState == null) {
+            TextAiSync.push(this)
+            handleShortcutIntent(intent)
+        }
+    }
+
+    private fun handleShortcutIntent(launchIntent: Intent?) {
+        val target = launchIntent?.getStringExtra(EXTRA_SHORTCUT_TARGET) ?: return
+        launchIntent.removeExtra(EXTRA_SHORTCUT_TARGET)
+        if (target == TARGET_NOTISUM) {
+            if (UnlockAiPrefs.isNotiSumEnabled(this)) {
+                startActivity(Intent(this, NotiSumSettingsActivity::class.java))
+            } else {
+                Toast.makeText(this, "请先开启 NotiSum 总开关", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    companion object {
+        const val EXTRA_SHORTCUT_TARGET = "unlockai_target"
+        const val TARGET_NOTISUM = "notisum"
     }
 
     override fun onResume() {
