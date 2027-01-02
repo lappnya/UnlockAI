@@ -18,7 +18,12 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,6 +53,15 @@ public final class SettingsHook {
     private static final String CLS_PREFERENCE_SCREEN = "androidx.preference.PreferenceScreen";
     private static final String CLS_PREF_CLICK_LISTENER =
             "androidx.preference.Preference$OnPreferenceClickListener";
+    private static final String CLS_APP_SUMMARIZE_CTRL =
+            "com.samsung.android.settings.notification.app.SecAppNotificationSummarizePreferenceController";
+    private static final String CLS_INM_PROXY = "android.app.INotificationManager$Stub$Proxy";
+    private static final Set<String> EXCLUDED_SUMMARY_PKGS = new HashSet<>(Arrays.asList(
+            "android",
+            "com.android.systemui",
+            "com.android.phone",
+            "com.samsung.android.incallui",
+            "com.android.providers.downloads"));
 
     private static final String SHORTCUT_KEY = "unlockai_notisum_shortcut";
     private static final String UNLOCKAI_PKG = "com.lapp.unlockai";
@@ -63,12 +77,14 @@ public final class SettingsHook {
 
     private static final ThreadLocal<Integer> BYPASS_CHINA_DEPTH = new ThreadLocal<>();
     private static final ThreadLocal<Deque<Boolean>> BYPASS_FRAMES = new ThreadLocal<>();
+    private static final ThreadLocal<String> APP_SUMMARY_ALLOW_PKG = new ThreadLocal<>();
 
     private static final AtomicBoolean LOGGED_CONFIG_ERROR = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_AI_ENTRY = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_NOTI_ENTRY = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_ASSIST_FRAG = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_SHORTCUT = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_PER_APP_SUMMARY = new AtomicBoolean(false);
 
     private static volatile Context sAppContext;
     private static volatile boolean sNotiSumEnabled = true;
@@ -106,6 +122,7 @@ public final class SettingsHook {
         hookNotiAssistFragment(cl);
         hookShortcutOnResume(cl, CLS_NOTI_ASSIST_FRAG, false);
         hookShortcutOnResume(cl, CLS_SUMMARIZE_FRAG, true);
+        hookPerAppSummarySwitch(cl);
     }
 
     private static void hookApplicationLifecycle() {
@@ -483,6 +500,87 @@ public final class SettingsHook {
         }
         Constructor<?> ctor = prefCls.getConstructor(Context.class);
         return ctor.newInstance(ctx);
+    }
+
+    private static void hookPerAppSummarySwitch(ClassLoader cl) {
+        try {
+            Class<?> proxyCls = XposedHelpers.findClassIfExists(CLS_INM_PROXY, cl);
+            if (proxyCls == null) {
+                HookEntry.logI("SettingsHook: INotificationManager proxy not found");
+                return;
+            }
+            XposedHelpers.findAndHookMethod(
+                    proxyCls,
+                    "getAllowedSummaryAppList",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            String pkg = APP_SUMMARY_ALLOW_PKG.get();
+                            if (pkg == null) {
+                                return;
+                            }
+                            List<String> copy = new ArrayList<>();
+                            if (param.getResult() instanceof List) {
+                                for (Object item : (List<?>) param.getResult()) {
+                                    if (item instanceof String) {
+                                        copy.add((String) item);
+                                    }
+                                }
+                            }
+                            if (!copy.contains(pkg)) {
+                                copy.add(pkg);
+                                param.setResult(copy);
+                                if (LOGGED_PER_APP_SUMMARY.compareAndSet(false, true)) {
+                                    HookEntry.logI("SettingsHook: unlocked per-app summary switch");
+                                }
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SettingsHook: hook getAllowedSummaryAppList failed", t);
+            return;
+        }
+        try {
+            Class<?> ctrlCls = XposedHelpers.findClassIfExists(CLS_APP_SUMMARIZE_CTRL, cl);
+            if (ctrlCls == null) {
+                HookEntry.logI("SettingsHook: SecAppNotificationSummarizePreferenceController not found");
+                return;
+            }
+            XposedHelpers.findAndHookMethod(
+                    ctrlCls,
+                    "isAvailable",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                maybeScheduleRefresh();
+                                if (!sNotiSumEnabled || param.thisObject == null) {
+                                    return;
+                                }
+                                Object appRow = XposedHelpers.getObjectField(param.thisObject, "mAppRow");
+                                if (appRow == null) {
+                                    return;
+                                }
+                                Object pkgObj = XposedHelpers.getObjectField(appRow, "pkg");
+                                if (pkgObj instanceof String) {
+                                    String pkg = (String) pkgObj;
+                                    if (!pkg.isEmpty() && !EXCLUDED_SUMMARY_PKGS.contains(pkg)) {
+                                        APP_SUMMARY_ALLOW_PKG.set(pkg);
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                HookEntry.logE("SettingsHook: per-app isAvailable before failed", t);
+                            }
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            APP_SUMMARY_ALLOW_PKG.remove();
+                        }
+                    });
+        } catch (Throwable t) {
+            HookEntry.logE("SettingsHook: hook per-app isAvailable failed", t);
+        }
     }
 
     private static void launchNotiSumSettings(Context ctx) {
