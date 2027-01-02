@@ -1,6 +1,8 @@
 package com.lapp.unlockai;
 
+import android.content.ContentProvider;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -32,17 +34,27 @@ public final class WeatherWallpaperHook {
     private static final String GENWEATHER_TOKEN = "GENWEATHER";
 
     private static final String DRESSROOM_PKG = "com.samsung.android.app.dressroom";
+    private static final String CSC_FEATURE_CLASS =
+            "com.samsung.android.feature.SemCscFeature";
+    private static final String CSC_Z_PROJECT_KEY =
+            "CscFeature_Common_SupportZProjectFunctionInGlobal";
+    private static final String CLS_SETTINGS_MENU_PROVIDER =
+            "com.samsung.android.app.dressroom.presentation.search.SettingsDynamicMenuProvider";
+    private static final String CLS_ADVANCED_INTEL_ACTIVITY =
+            "com.samsung.android.app.dressroom.presentation.landing.AdvancedIntelligenceActivity";
     private static final String FEATURE_WALLPAPER = "FEATURE_WALLPAPER";
     private static final String FEATURE_DOWNLOAD = "FEATURE_DOWNLOAD";
     private static final int FEATURE_AVAILABLE = 0;
     private static final long SCAN_RETRY_BACKOFF_MS = 15_000L;
 
     private static final Object DRESSROOM_HOOK_LOCK = new Object();
+    private static final ThreadLocal<Integer> BYPASS_Z_PROJECT_DEPTH = new ThreadLocal<>();
     private static final AtomicBoolean DRESSROOM_HOOKS_INSTALLED = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_STYLE_OVERRIDE = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_FEATURE_WALLPAPER = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_FEATURE_DOWNLOAD = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_MODEL_CHECK_BYPASS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_GALAXY_AI_WEATHER = new AtomicBoolean(false);
 
     private static volatile String sCurrentPkg = "unknown";
     private static volatile XC_LoadPackage.LoadPackageParam sLoadPackageParam;
@@ -65,6 +77,9 @@ public final class WeatherWallpaperHook {
                 WeatherWallpaperHook::onConfigUpdated);
 
         hookFloatingFeature(lpparam.classLoader);
+        if (DRESSROOM_PKG.equals(sCurrentPkg)) {
+            hookGalaxyAiWeatherEntry(lpparam.classLoader);
+        }
     }
 
     private static void onConfigUpdated(WeatherGoConfig.Snapshot snap) {
@@ -167,6 +182,75 @@ public final class WeatherWallpaperHook {
                     });
         } catch (Throwable t) {
             HookEntry.logE("WeatherWallpaperHook: hookFloatingFeature failed", t);
+        }
+    }
+
+    private static void hookGalaxyAiWeatherEntry(ClassLoader cl) {
+        try {
+            Class<?> cscCls = XposedHelpers.findClass(CSC_FEATURE_CLASS, cl);
+            XposedBridge.hookAllMethods(cscCls, "getBoolean", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args != null
+                            && param.args.length > 0
+                            && CSC_Z_PROJECT_KEY.equals(param.args[0])
+                            && BYPASS_Z_PROJECT_DEPTH.get() != null
+                            && isProbeActive(null)) {
+                        param.setResult(Boolean.FALSE);
+                        if (LOGGED_GALAXY_AI_WEATHER.compareAndSet(false, true)) {
+                            HookEntry.logI(
+                                    "WeatherWallpaperHook: bypassed ZProject gate for Galaxy AI Weather Wallpaper");
+                        }
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherWallpaperHook: hook SemCscFeature failed", t);
+            return;
+        }
+        XC_MethodHook scopeHook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                Integer depth = BYPASS_Z_PROJECT_DEPTH.get();
+                BYPASS_Z_PROJECT_DEPTH.set(depth == null ? 1 : depth + 1);
+                Context ctx = param.thisObject instanceof ContentProvider
+                        ? ((ContentProvider) param.thisObject).getContext()
+                        : (param.thisObject instanceof Context ? (Context) param.thisObject : null);
+                isProbeActive(ctx);
+            }
+
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                Integer depth = BYPASS_Z_PROJECT_DEPTH.get();
+                if (depth == null || depth <= 1) {
+                    BYPASS_Z_PROJECT_DEPTH.remove();
+                } else {
+                    BYPASS_Z_PROJECT_DEPTH.set(depth - 1);
+                }
+            }
+        };
+        hookScopeMethod(cl, CLS_SETTINGS_MENU_PROVIDER, "onCreateData", scopeHook);
+        hookScopeMethod(cl, CLS_SETTINGS_MENU_PROVIDER, "call", scopeHook,
+                String.class, String.class, String.class, Bundle.class);
+        hookScopeMethod(cl, CLS_ADVANCED_INTEL_ACTIVITY, "onCreate", scopeHook, Bundle.class);
+    }
+
+    private static void hookScopeMethod(
+            ClassLoader cl, String className, String methodName,
+            XC_MethodHook hook, Class<?>... paramTypes) {
+        try {
+            Class<?> cls = XposedHelpers.findClassIfExists(className, cl);
+            if (cls == null) {
+                return;
+            }
+            Method target = cls.getDeclaredMethod(methodName, paramTypes);
+            try {
+                XposedBridge.deoptimizeMethod(target);
+            } catch (Throwable ignored) {
+            }
+            XposedBridge.hookMethod(target, hook);
+        } catch (Throwable t) {
+            HookEntry.logE("WeatherWallpaperHook: hook " + className + "." + methodName + " failed", t);
         }
     }
 

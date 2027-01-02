@@ -82,7 +82,8 @@ public final class HookEntry implements IXposedHookLoadPackage {
                     WeatherHook.init(lpparam);
                 }
             } else if ("com.samsung.android.app.dressroom".equals(pkg)) {
-                if (pkg.equals(lpparam.processName)) {
+                if (pkg.equals(lpparam.processName)
+                        || (pkg + ":search").equals(lpparam.processName)) {
                     logI("handleLoadPackage: " + pkg + " (process=" + lpparam.processName + ")");
                     WeatherWallpaperHook.init(lpparam);
                 }
