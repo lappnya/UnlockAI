@@ -18,6 +18,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -53,6 +57,7 @@ public final class TextAiHook {
     private static final String APP_KEYBOARD = "com.samsung.android.honeyboard";
     /** ResultCode.RESULT_NETWORK_ERROR of the Samsung SDK. */
     private static final int ERROR_NETWORK = 102;
+    private static final long NO_REPLY_IDLE_MS = 10_000L;
 
     private static final String MODULE_PKG = "com.lapp.unlockai";
     private static final List<String> COUNTRIES = Arrays.asList("KR", "US", "GB");
@@ -67,10 +72,20 @@ public final class TextAiHook {
     private static final Map<Object, Request> WAITING =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<String, Object> CONNECTIONS = new HashMap<>();
+    private static final ScheduledExecutorService WATCHDOG =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "UnlockAI-TextAi-Watchdog");
+                t.setDaemon(true);
+                return t;
+            });
 
     private static Method sConnect;
     private static Constructor<?> sNewEndpoint;
     private static Method sFail;
+    private static Method sEnterIdle;
+    private static Method sIsShutdown;
+    private static Method sIsTerminated;
+    private static Method sShutdown;
     private static volatile boolean sReady;
 
     private TextAiHook() {
@@ -98,6 +113,13 @@ public final class TextAiHook {
             sNewEndpoint = endpoint.getDeclaredConstructor(String.class, int.class);
             sNewEndpoint.setAccessible(true);
             sFail = onlyMethod(reply, false, void.class, int.class, String.class);
+            sEnterIdle = findNoArgMethod(connection, "enterIdle");
+            sIsShutdown = findNoArgMethod(connection, "isShutdown");
+            sIsTerminated = findNoArgMethod(connection, "isTerminated");
+            sShutdown = findNoArgMethod(connection, "shutdown");
+            if (sEnterIdle == null) {
+                HookEntry.logI("TextAi: enterIdle not found, will evict closed channels");
+            }
             Method finished = onlyMethod(reply, false, void.class);
             Executor[] executors = new Executor[CLS_EXECUTORS.length];
             for (int i = 0; i < executors.length; i++) {
@@ -205,6 +227,10 @@ public final class TextAiHook {
         final TextAiOutline outline;
         boolean countryUsed;
         String log;
+        volatile Object channel;
+        volatile boolean replied;
+        volatile boolean done;
+        volatile ScheduledFuture<?> watchdog;
 
         Request(Context ctx, String caller, String country, boolean streaming) {
             this.ctx = ctx;
@@ -234,11 +260,23 @@ public final class TextAiHook {
             Object reply = executor.reply.get(param.thisObject);
             WAITING.put(reply, request);
             try {
-                executor.connection.set(param.thisObject, connectionTo(request.server));
+                Object ch = connectionTo(request.server);
+                request.channel = ch;
+                executor.connection.set(param.thisObject, ch);
+                request.watchdog = WATCHDOG.schedule(() -> {
+                    if (!request.replied && !request.done) {
+                        HookEntry.logI("TextAi: no reply in " + NO_REPLY_IDLE_MS
+                                + "ms for " + request.caller + ", idling " + request.server);
+                        idleChannel(request.channel, request.server);
+                    }
+                    request.watchdog = null;
+                }, NO_REPLY_IDLE_MS, TimeUnit.MILLISECONDS);
                 SENDING.set(request);
                 HookEntry.logI("TextAi: " + request.caller + " -> " + request.server);
             } catch (Throwable t) {
                 // The app shows an error. Falling back to China would hide the problem.
+                WAITING.remove(reply);
+                onRequestDone(request, true);
                 HookEntry.logE("TextAi: no connection to " + request.server, t);
                 param.setResult(null);
                 sFail.invoke(reply, ERROR_NETWORK, "UnlockAI could not connect");
@@ -249,6 +287,14 @@ public final class TextAiHook {
         protected void afterHookedMethod(MethodHookParam param) {
             Request request = SENDING.get();
             SENDING.remove();
+            if (request != null && param.getThrowable() != null) {
+                try {
+                    WAITING.remove(executor.reply.get(param.thisObject));
+                } catch (Throwable ignored) {
+                }
+                onRequestDone(request, true);
+                return;
+            }
             if (request != null && !request.countryUsed) {
                 HookEntry.logE("TextAi: country code was not replaced", null);
             }
@@ -293,10 +339,15 @@ public final class TextAiHook {
         }
     }
 
-    /** One connection per server, kept open like the one of the service itself. */
+    /** One channel shell per server; dead channels are recreated, idle TCP is dropped per task. */
     private static Object connectionTo(String server) throws ReflectiveOperationException {
         synchronized (CONNECTIONS) {
             Object connection = CONNECTIONS.get(server);
+            if (connection != null && !isChannelAlive(connection)) {
+                CONNECTIONS.remove(server);
+                connection = null;
+                HookEntry.logI("TextAi: recreating closed channel for " + server);
+            }
             if (connection == null) {
                 connection = sConnect.invoke(null, sNewEndpoint.newInstance(server, 0));
                 if (connection == null) {
@@ -305,6 +356,79 @@ public final class TextAiHook {
                 CONNECTIONS.put(server, connection);
             }
             return connection;
+        }
+    }
+
+    private static boolean isChannelAlive(Object channel) {
+        if (channel == null) {
+            return false;
+        }
+        try {
+            if (sIsShutdown != null && Boolean.TRUE.equals(sIsShutdown.invoke(channel))) {
+                return false;
+            }
+            if (sIsTerminated != null && Boolean.TRUE.equals(sIsTerminated.invoke(channel))) {
+                return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void onRequestDone(Request request, boolean failed) {
+        if (request == null || request.done) {
+            return;
+        }
+        request.done = true;
+        ScheduledFuture<?> future = request.watchdog;
+        if (future != null) {
+            future.cancel(false);
+            request.watchdog = null;
+        }
+        idleChannel(request.channel, request.server);
+    }
+
+    private static void idleChannel(Object channel, String server) {
+        if (channel == null) {
+            return;
+        }
+        if (!isChannelAlive(channel)) {
+            evictChannel(channel, server);
+            return;
+        }
+        if (sEnterIdle != null) {
+            try {
+                sEnterIdle.invoke(channel);
+                return;
+            } catch (Throwable t) {
+                HookEntry.logE("TextAi: enterIdle failed for " + server + ", evicting", t);
+            }
+        }
+        evictChannel(channel, server);
+        if (sShutdown != null) {
+            try {
+                sShutdown.invoke(channel);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void evictChannel(Object channel, String server) {
+        synchronized (CONNECTIONS) {
+            if (CONNECTIONS.get(server) == channel) {
+                CONNECTIONS.remove(server);
+            }
+        }
+    }
+
+    private static Method findNoArgMethod(Class<?> cls, String name) {
+        try {
+            Method m = cls.getMethod(name);
+            m.setAccessible(true);
+            return m;
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -333,13 +457,17 @@ public final class TextAiHook {
         XposedBridge.hookMethod(finished, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                record(WAITING.remove(param.thisObject), null);
+                Request request = WAITING.remove(param.thisObject);
+                onRequestDone(request, false);
+                record(request, null);
             }
         });
         XposedBridge.hookMethod(sFail, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                record(WAITING.remove(param.thisObject), (Integer) param.args[0]);
+                Request request = WAITING.remove(param.thisObject);
+                onRequestDone(request, true);
+                record(request, (Integer) param.args[0]);
             }
         });
         try {
@@ -359,6 +487,12 @@ public final class TextAiHook {
     private static void onReply(Request request, XC_MethodHook.MethodHookParam param) {
         if (request == null) {
             return;
+        }
+        request.replied = true;
+        ScheduledFuture<?> future = request.watchdog;
+        if (future != null) {
+            future.cancel(false);
+            request.watchdog = null;
         }
         try {
             Object response = param.args[0];
