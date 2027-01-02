@@ -89,6 +89,7 @@ public final class SystemServerHook {
     private static final AtomicBoolean RUNE_ENABLED_LOGGED = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_NOTI_NUDGE_ALLOWLIST = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_NOTI_NUDGE_SCA_BYPASS = new AtomicBoolean(false);
+    private static final AtomicBoolean LOGGED_PER_APP_SUMMARY_ERROR = new AtomicBoolean(false);
     private static volatile java.lang.reflect.Method sSummaryInputFromMethod = null;
     private static volatile int sSummaryInputFromArity = 0;
     private static volatile boolean sSummaryStatusResolved = false;
@@ -1906,6 +1907,9 @@ public final class SystemServerHook {
             if (isNoiseNotification(sbn)) {
                 return false;
             }
+            if (!isSummaryAllowedBySystemSettings(nms, sbn)) {
+                return false;
+            }
 
             List<Object> siblings = collectGroupSiblings(nms, nr);
             if (siblings.size() >= 2) {
@@ -1979,6 +1983,9 @@ public final class SystemServerHook {
             StatusBarNotification sbn =
                     (StatusBarNotification) XposedHelpers.getObjectField(nr, "sbn");
             if (isNoiseNotification(sbn)) {
+                return null;
+            }
+            if (!isSummaryAllowedBySystemSettings(nms, sbn)) {
                 return null;
             }
 
@@ -2118,6 +2125,48 @@ public final class SystemServerHook {
         } catch (Throwable t) {
             HookEntry.logE("ensureSummaryEnabledAndAccount failed", t);
         }
+    }
+
+    private static boolean isSummaryAllowedBySystemSettings(
+            Object nms, StatusBarNotification sbn) {
+        if (nms == null || sbn == null) {
+            return true;
+        }
+        try {
+            Context ctx = sSystemContext;
+            if (ctx == null) {
+                Object c = XposedHelpers.callMethod(nms, "getContext");
+                if (c instanceof Context) {
+                    ctx = (Context) c;
+                }
+            }
+            if (ctx != null) {
+                String masterVal = Settings.Secure.getString(
+                        ctx.getContentResolver(), "noti_intelligence_summarize_content");
+                if ("0".equals(masterVal)) {
+                    return false;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Object prefsHelper = XposedHelpers.getObjectField(nms, "mPreferencesHelper");
+            if (prefsHelper != null) {
+                Object stateObj = XposedHelpers.callMethod(
+                        prefsHelper,
+                        "getAINotificationSummaryAllowedState",
+                        sbn.getUid(),
+                        sbn.getPackageName());
+                if (stateObj instanceof Integer) {
+                    return ((Integer) stateObj) > 0;
+                }
+            }
+        } catch (Throwable t) {
+            if (LOGGED_PER_APP_SUMMARY_ERROR.compareAndSet(false, true)) {
+                HookEntry.logE("isSummaryAllowedBySystemSettings failed, defaulting to allow", t);
+            }
+        }
+        return true;
     }
 
     private static boolean isExcludedPkg(String pkg) {
