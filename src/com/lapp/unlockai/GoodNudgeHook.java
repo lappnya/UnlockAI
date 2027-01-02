@@ -63,6 +63,7 @@ public final class GoodNudgeHook {
     private static final String KEY_CHAT_APPS = "goodnudge_chat_apps";
     private static final String KEY_CHAT_SMART_REPLY = "goodnudge_chat_smart_reply";
     private static final long RELOAD_MIN_INTERVAL_MS = 1_000L;
+    private static final long RELOAD_UNLOADED_BACKOFF_MS = 3_000L;
 
     private static final Object CONFIG_LOCK = new Object();
     private static final AtomicBoolean LOGGED_AUTOFILL_UNLOCK = new AtomicBoolean(false);
@@ -366,13 +367,9 @@ public final class GoodNudgeHook {
                             if (list.contains(PKG_QQ)) {
                                 return;
                             }
-                            try {
-                                list.add(PKG_QQ);
-                            } catch (UnsupportedOperationException e) {
-                                List<String> copy = new ArrayList<>(list);
-                                copy.add(PKG_QQ);
-                                param.setResult(copy);
-                            }
+                            List<String> copy = new ArrayList<>(list);
+                            copy.add(PKG_QQ);
+                            param.setResult(copy);
                             if (LOGGED_QQ_REPLY_ALLOW.compareAndSet(false, true)) {
                                 HookEntry.logI(
                                         "GoodNudgeHook: added QQ to SuggestedReply allowlist");
@@ -500,15 +497,17 @@ public final class GoodNudgeHook {
 
     private static void refreshConfigIfNeeded(boolean force) {
         long now = SystemClock.elapsedRealtime();
-        if (!force && sConfigLoaded && (now - sLastReloadCheckMs) < RELOAD_MIN_INTERVAL_MS) {
+        long minInterval = sConfigLoaded ? RELOAD_MIN_INTERVAL_MS : RELOAD_UNLOADED_BACKOFF_MS;
+        if (!force && sLastReloadCheckMs != 0L && (now - sLastReloadCheckMs) < minInterval) {
             return;
         }
         synchronized (CONFIG_LOCK) {
             now = SystemClock.elapsedRealtime();
-            if (!force && sConfigLoaded && (now - sLastReloadCheckMs) < RELOAD_MIN_INTERVAL_MS) {
+            minInterval = sConfigLoaded ? RELOAD_MIN_INTERVAL_MS : RELOAD_UNLOADED_BACKOFF_MS;
+            if (!force && sLastReloadCheckMs != 0L && (now - sLastReloadCheckMs) < minInterval) {
                 return;
             }
-            sLastReloadCheckMs = now;
+            sLastReloadCheckMs = Math.max(1L, now);
             try {
                 XSharedPreferences prefs = sXPrefs;
                 if (prefs == null) {
