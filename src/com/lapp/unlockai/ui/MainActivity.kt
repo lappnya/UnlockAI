@@ -124,10 +124,14 @@ class HomePreferenceFragment : PreferenceFragmentCompat() {
                             ctx.ensureTextAiNoticeAccepted(module.id) {
                                 UnlockAiPrefs.setModuleEnabled(ctx, module.id, true)
                                 isChecked = true
+                                checkWriteUpScope(this@HomePreferenceFragment, module.id)
                             }
                             false
                         } else {
                             UnlockAiPrefs.setModuleEnabled(ctx, module.id, enabled)
+                            if (enabled) {
+                                checkWriteUpScope(this@HomePreferenceFragment, module.id)
+                            }
                             true
                         }
                     }
@@ -300,6 +304,9 @@ class HomeGridFragment : Fragment() {
                             ctx.ensureTextAiNoticeAccepted(module.id) { buttonView.isChecked = true }
                         } else {
                             UnlockAiPrefs.setModuleEnabled(ctx, module.id, isChecked)
+                            if (isChecked) {
+                                checkWriteUpScope(this@HomeGridFragment, module.id)
+                            }
                         }
                     }
                 }
@@ -408,6 +415,22 @@ class HomeGridFragment : Fragment() {
 
 private fun needsWriteUpNotice(ctx: Context, module: UnlockModule): Boolean {
     return module.id == ModuleId.WRITEUP && !UnlockAiPrefs.isTextAiNoticeAccepted(ctx, module.id)
+}
+
+private fun checkWriteUpScope(fragment: Fragment, moduleId: ModuleId) {
+    if (moduleId != ModuleId.WRITEUP) return
+    val ctx = fragment.context ?: return
+    val anyAppOn = TextAiApp.of(ModuleId.WRITEUP).any { UnlockAiPrefs.isTextAiAppEnabled(ctx, it) }
+    if (!anyAppOn) return
+    TextAiSync.push(ctx) { status ->
+        val activity = fragment.activity
+        if (!fragment.isAdded || activity == null || activity.isFinishing || activity.isDestroyed) {
+            return@push
+        }
+        if (!status.active) {
+            activity.showTextAiScopeDialog("WriteUp")
+        }
+    }
 }
 
 private fun handleModuleClick(ctx: android.content.Context, module: UnlockModule) {

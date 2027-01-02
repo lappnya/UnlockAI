@@ -32,6 +32,9 @@ final class TextAiSummaryKeys {
      * is held back until both names are known. That is empty at first, which the browser skips.
      */
     String next(String piece) {
+        if (piece == null) {
+            return "";
+        }
         if (done) {
             return piece;
         }

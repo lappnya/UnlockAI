@@ -152,17 +152,21 @@ internal class TextAiRows(
     }
 
     private fun showScopeDialog(ctx: Context, app: TextAiApp) {
-        AlertDialog.Builder(ctx)
-            .setTitle("${app.switchTitle}尚未生效")
-            .setMessage(
-                "目前仍使用国行服务，还需要两步：\n\n" +
-                    "1. 在模块管理器的 UnlockAI 作用域中勾选 $TEXT_AI_SERVICE_NAME\n" +
-                    "2. 强制停止 $TEXT_AI_SERVICE_NAME"
-            )
-            .setPositiveButton("打开应用信息") { _, _ -> ctx.openTextAiServiceDetails() }
-            .setNegativeButton("知道了", null)
-            .show()
+        ctx.showTextAiScopeDialog(app.switchTitle)
     }
+}
+
+internal fun Context.showTextAiScopeDialog(featureName: String) {
+    AlertDialog.Builder(this)
+        .setTitle("${featureName}尚未生效")
+        .setMessage(
+            "目前仍使用国行服务，还需要两步：\n\n" +
+                "1. 在模块管理器的 UnlockAI 作用域中勾选 $TEXT_AI_SERVICE_NAME\n" +
+                "2. 强制停止 $TEXT_AI_SERVICE_NAME"
+        )
+        .setPositiveButton("打开应用信息") { _, _ -> openTextAiServiceDetails() }
+        .setNegativeButton("知道了", null)
+        .show()
 }
 
 internal fun Context.openTextAiServiceDetails() = openAppDetails(TextAiLink.SERVICE_PACKAGE)

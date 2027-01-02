@@ -19,7 +19,7 @@ class AskAiAboutActivity : AppCompatActivity() {
             AboutSection(
                 sectionTitle = "当前版本能做什么？",
                 items = listOf(
-                    "美版浏览器特性" to
+                    "切换浏览器地区为美国" to
                         "让国行三星浏览器按美国版运行，启用 AI 搜索（Ask AI）、自定义搜索引擎和广告拦截。浏览器会把地区当作美国，主页、可选的搜索引擎和隐私条款也会随之变化。",
                     "放行 AI 搜索" to
                         "放行三星远程配置下发的 AI 版本禁用阈值（如 99999999），让 AI 搜索的设置项和网页提问面板完整显示。",
@@ -34,7 +34,7 @@ class AskAiAboutActivity : AppCompatActivity() {
                         "1. 确保在模块管理器作用域中勾选「三星浏览器」（com.sec.android.app.sbrowser），并强行停止重启一次浏览器；\n" +
                         "2. 在 UnlockAI 主页打开 BrowseAhead 总开关，再点击本页中的「打开三星浏览器」；\n" +
                         "3. 在三星浏览器中登录三星账号，进入「设置 → 浏览助手」开启总开关与 AI 搜索，即可在主页或网页中使用；\n" +
-                        "4. 切换“美版浏览器特性”后，需要强制停止三星浏览器再打开。"
+                        "4. 切换“切换浏览器地区为美国”后，需要强制停止三星浏览器再打开。"
                 )
             ),
             AboutSection(

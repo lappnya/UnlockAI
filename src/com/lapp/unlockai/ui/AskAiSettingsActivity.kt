@@ -40,7 +40,7 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
 
         bypassCountryPref = SwitchPreferenceCompat(ctx).apply {
             key = "askai_bypass_country"
-            title = "美版浏览器特性"
+            title = "切换浏览器地区为美国"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceChangeListener { _, newValue ->
@@ -72,7 +72,7 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
         screen.addPreference(Preference(ctx).apply {
             key = "askai_app_info"
             title = "管理应用信息"
-            summary = "切换“美版浏览器特性”后，在这里强制停止三星浏览器"
+            summary = "切换浏览器地区开关后，在这里强制停止三星浏览器"
             isIconSpaceReserved = false
             isPersistent = false
             setOnPreferenceClickListener {
@@ -113,9 +113,9 @@ class AskAiPreferenceFragment : PreferenceFragmentCompat() {
 
         bypassCountryPref.isChecked = bypassCountry
         bypassCountryPref.summary = if (bypassCountry) {
-            "启用 AI 搜索、自定义搜索引擎和广告拦截"
+            "启用 AI 搜索、自定义搜索引擎和广告拦截（关闭后，浏览器已保存的主页和搜索引擎不会自动还原）"
         } else {
-            "保留国行浏览器的功能"
+            "保持国行浏览器地区与原厂功能（此前改过的主页和搜索引擎需在浏览器内手动改回）"
         }
 
         val installedVersion = resolveSamsungBrowserVersion(ctx)

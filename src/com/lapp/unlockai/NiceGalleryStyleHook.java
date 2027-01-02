@@ -9,9 +9,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
@@ -96,6 +98,9 @@ final class NiceGalleryStyleHook {
     private static final AtomicBoolean LOGGED_MENU = new AtomicBoolean(false);
     private static final AtomicBoolean LOGGED_GEMPIX_ERROR = new AtomicBoolean(false);
     private static final Set<String> LOGGED_STYLE_MAPS = ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<Boolean> FILLING_CHINA_MENU = new ThreadLocal<>();
+    private static final Set<boolean[]> EXPANDED_MARKS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     /** The table that turns a position in the menu into a style ID. Null before the first use. */
     private static volatile Field sPortraitIds = null;
@@ -225,7 +230,9 @@ final class NiceGalleryStyleHook {
         XposedBridge.hookMethod(filler, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                if (param.getThrowable() != null || !chinaPortraits.getAsBoolean()) {
+                if (Boolean.TRUE.equals(FILLING_CHINA_MENU.get())
+                        || param.getThrowable() != null
+                        || !chinaPortraits.getAsBoolean()) {
                     return;
                 }
                 if (sPortraitIds == null) {
@@ -236,12 +243,15 @@ final class NiceGalleryStyleHook {
                     HookEntry.logI("NiceGalleryHook: portrait styles from China left out");
                     return;
                 }
+                FILLING_CHINA_MENU.set(Boolean.TRUE);
                 try {
                     addChinaPortraits(param.thisObject, filler);
                 } catch (Throwable t) {
                     sChinaPortraitsFailed = true;
                     usePortraitIds(sPortraitIds, false);
                     HookEntry.logE("NiceGalleryHook: portrait styles from China left out", t);
+                } finally {
+                    FILLING_CHINA_MENU.remove();
                 }
             }
         });
@@ -261,6 +271,12 @@ final class NiceGalleryStyleHook {
             }
         }
         int globalCount = GLOBAL_PORTRAIT_IDS.length;
+        int chinaOnlyCount = CHINA_PORTRAIT_IDS.length - SHARED_CHINA_PORTRAIT_IDS.size();
+        if (entries != null
+                && entries.size() == globalCount + chinaOnlyCount
+                && hasName(entries, CHINA_PORTRAIT_NAME)) {
+            return;
+        }
         if (entries == null || entries.size() != globalCount) {
             throw new IllegalStateException("another global menu");
         }
@@ -313,7 +329,12 @@ final class NiceGalleryStyleHook {
             // Which results are new, for every style and face.
             if (field.getType() == boolean[].class && field.get(menu) != null) {
                 boolean[] marks = (boolean[]) field.get(menu);
-                field.set(menu, Arrays.copyOf(marks, marks.length + kept.size() * MAX_FACES));
+                if (!EXPANDED_MARKS.contains(marks)) {
+                    boolean[] expanded =
+                            Arrays.copyOf(marks, marks.length + kept.size() * MAX_FACES);
+                    EXPANDED_MARKS.add(expanded);
+                    field.set(menu, expanded);
+                }
             }
         }
         entries.addAll(kept);

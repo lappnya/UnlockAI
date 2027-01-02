@@ -43,25 +43,38 @@ final class TextAiOutline {
     /** Takes the next piece of the reply and returns the pieces that the keyboard should get. */
     List<String> next(String piece) {
         List<String> out = new ArrayList<>();
-        int end = piece.indexOf(STREAM_END);
-        String text = end < 0 ? piece : piece.substring(0, end);
+        if (piece == null) {
+            out.add("");
+            return out;
+        }
         if (state == State.UNCHANGED) {
             out.add(piece);
             return out;
         }
-        held.append(text);
-        try {
-            read(out);
-        } catch (Incomplete e) {
-            if (held.length() > MAX_HELD_CHARS) {
+        held.append(piece);
+        int end = held.indexOf(STREAM_END);
+        String tail = null;
+        if (end >= 0) {
+            tail = held.substring(end);
+            held.setLength(end);
+        }
+        if (state != State.DONE) {
+            try {
+                read(out);
+            } catch (Incomplete e) {
+                if (held.length() > MAX_HELD_CHARS) {
+                    giveUp(out);
+                }
+            } catch (Unknown e) {
                 giveUp(out);
             }
-        } catch (Unknown e) {
-            giveUp(out);
         }
         if (end >= 0) {
             giveUp(out);
-            out.add(piece.substring(end));
+            out.add(tail);
+        } else if (state == State.DONE && held.length() > MAX_HELD_CHARS) {
+            int keep = STREAM_END.length() - 1;
+            held.delete(0, held.length() - keep);
         }
         if (out.isEmpty()) {
             out.add("");
@@ -102,15 +115,14 @@ final class TextAiOutline {
                 at++;
             }
             if (peek() == ']') {
+                at++;
+                held.delete(0, at);
                 state = State.DONE;
                 break;
             }
             String section = section();
             out.add(section);
             held.delete(0, at);
-        }
-        if (state == State.DONE) {
-            held.setLength(0);
         }
     }
 
